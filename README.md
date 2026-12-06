@@ -26,7 +26,7 @@ soso-pkg instalar supercoder-sal
 
 ## Comandos
 
-- `supercoder` — TUI (logo, sesión y compositor, como OpenCode); `exit`/`quit`/EOF para salir; el primer Ctrl-C cancela el turno en marcha (o pide confirmación si la TUI está parada) y el segundo sale. Ctrl-V pega una imagen del portapapeles (se ve como `[Image]` y el retroceso quita la última); sin portapapeles gráfico (soso), escribe o pega la ruta de la imagen y pulsa Intro, o menciónala con `@ruta` en el mensaje. PgUp/PgDn recorren el historial. Cada turno corre en un proceso `supercoder run` aparte y los permisos se preguntan en línea (`[s]i / [a]siempre / [N]o`).
+- `supercoder` — TUI (logo, sesión y compositor, como OpenCode); `exit`/`quit`/EOF para salir; el primer Ctrl-C cancela el turno en marcha (o pide confirmación si la TUI está parada) y el segundo sale. Ctrl-V pega una imagen del portapapeles (se ve como `[Image]` y el retroceso quita la última); sin portapapeles gráfico (soso), escribe o pega la ruta de la imagen y pulsa Intro, o menciónala con `@ruta` en el mensaje. Las flechas ↑/↓ recorren los mensajes ya enviados y PgUp/PgDn el historial de la pantalla. El compositor muestra una ayuda cuando está vacío; Ctrl-U borra la línea y Ctrl-W la palabra anterior. Lo que escribes mientras el agente trabaja se ve en el compositor (las flechas no se cuelan como texto) y pasa al siguiente mensaje. Cada turno corre en un proceso `supercoder run` aparte y los permisos se preguntan en línea (`[s]i / [a]siempre / [N]o`).
 - `supercoder --version` (0.5.0)
 - `supercoder run [opciones] <prompt>` — agente de código con herramientas, historial real, permisos, subagentes e imágenes (ver abajo)
 - `supercoder session list` — sesiones guardadas

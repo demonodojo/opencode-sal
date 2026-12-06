@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix="supercoder-clip-test-") as temp:
     process = subprocess.Popen([sys.argv[1]], stdin=slave, stdout=slave, stderr=slave, cwd=tmp, env=env)
     os.close(slave)
     try:
-        receive(master, b"\x1b[20;8H")
+        receive(master, b"\x1b[23;5H")
         os.write(master, b"Describe ")
         receive(master, b"Describe ")
         os.write(master, b"\x16")

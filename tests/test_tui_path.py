@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory(prefix="supercoder-path-test-") as temp:
     process = subprocess.Popen([sys.argv[1]], stdin=slave, stdout=slave, stderr=slave, cwd=tmp, env=env)
     os.close(slave)
     try:
-        receive(master, b"\x1b[20;8H")
+        receive(master, b"\x1b[23;5H")
         os.write(master, (str(image) + "\n").encode())
         try:
             receive(master, b"respuesta terminada", timeout=7)

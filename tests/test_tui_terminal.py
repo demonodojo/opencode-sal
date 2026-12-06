@@ -35,18 +35,18 @@ with tempfile.TemporaryDirectory(prefix="supercoder-terminal-") as tmp:
     proc = subprocess.Popen([sys.argv[1]], stdin=slave, stdout=slave, stderr=slave, cwd=tmp, env=env)
     os.close(slave)
     try:
-        start = collect(master, b"\x1b[20;8H")
+        start = collect(master, b"\x1b[23;5H")
         assert b"\x1b[?1049h" in start
-        assert b"\x1b[19;1H" in start
+        assert b"\x1b[22;1H" in start
         os.write(master, b"/mod")
         collect(master, b"/mod")
         fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 60, 120, 0, 0))
-        resized = collect(master, b"\x1b[56;8H")
+        resized = collect(master, b"\x1b[59;5H")
         assert b"/mod" in resized or b"/mod" in collect(master, b"/mod")
         os.write(master, b"els\n")
         recent = collect(master, b"modelo-89")
-        if b"\x1b[56;8H" not in recent:
-            recent += collect(master, b"\x1b[56;8H")
+        if b"\x1b[59;5H" not in recent:
+            recent += collect(master, b"\x1b[59;5H")
         assert b"\x1b[2J" not in recent
         os.write(master, b"\x1b[5~")
         earlier = collect(master, b"modelo-33")

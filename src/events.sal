@@ -17,6 +17,7 @@ fn ev_tui_log_path(id: &String) -> String ! alloc
 fn ev_tui_log_reset(id: &String) -> Int ! io, alloc
     fsx_write(&ev_tui_log_path(id), &"")
 
+@arena
 fn ev_tui_log_add(id: &String, line: &String) -> Int ! io, alloc
     path = ev_tui_log_path(id)
     entry = line + "\n"

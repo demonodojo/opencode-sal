@@ -13,6 +13,10 @@ import "src/events.sal"
 import "src/osc.sal"
 import "src/util.sal"
 
+struct TuiSize
+    height: Int
+    width: Int
+
 fn tui_eof_marker() -> String
     "###TUI_EOF###"
 
@@ -47,8 +51,11 @@ fn tui_green() -> String ! alloc
 fn tui_blue() -> String ! alloc
     tui_esc(&"[38;5;81m")
 
-fn tui_bg() -> String ! alloc
-    tui_esc(&"[48;5;236m")
+fn tui_red() -> String ! alloc
+    tui_esc(&"[38;5;210m")
+
+fn tui_yellow() -> String ! alloc
+    tui_esc(&"[38;5;221m")
 
 fn tui_cup(row: Int, col: Int) -> String ! alloc
     tui_esc(&("[" + int_to_str(row) + ";" + int_to_str(col) + "H"))
@@ -63,17 +70,85 @@ fn tui_blanks(n: Int) -> Int ! io, alloc
         _w = tui_nl(&"")
         tui_blanks(n - 1)
 
-fn tui_pad(s: &String, w: Int) -> String ! alloc
-    if str_len(s) >= w
-        s.dup()
-    else
-        tui_pad(&(s + " "), w)
-
 fn tui_spaces(n: Int) -> String ! alloc
     if n <= 0
         ""
     else
         " " + tui_spaces(n - 1)
+
+# Celdas visibles de `s`: ignora secuencias ANSI y cuenta cada carácter UTF-8 como una.
+fn tui_cells(s: &String) -> Int ! alloc
+    i = 0
+    cells = 0
+    escape = 0
+    while i < str_len(s)
+        c = str_char(s, i)
+        if escape != 0
+            if c == 109
+                escape = 0
+        elsif c == 27
+            escape = 1
+        elsif c < 128
+            cells = cells + 1
+        elsif c >= 192
+            cells = cells + 1
+        i = i + 1
+    cells
+
+fn tui_repeat(c: &String, n: Int) -> String ! alloc
+    if n <= 0
+        ""
+    else
+        c + tui_repeat(c, n - 1)
+
+fn tui_min(a: Int, b: Int) -> Int
+    if a < b
+        a
+    else
+        b
+
+# Recorta `s` (texto sin ANSI) a `w` celdas sin partir caracteres; añade «…» si sobra.
+fn tui_clip_plain(s: &String, w: Int) -> String ! alloc
+    if tui_cells(s) <= w
+        return s.dup()
+    if w <= 0
+        return ""
+    if w == 1
+        return "…"
+    i = 0
+    cells = 0
+    while i < str_len(s)
+        c = str_char(s, i)
+        if c >= 192
+            if cells >= w - 1
+                return str_slice(s, 0, i) + "…"
+            cells = cells + 1
+        elsif c < 128
+            if cells >= w - 1
+                return str_slice(s, 0, i) + "…"
+            cells = cells + 1
+        i = i + 1
+    s.dup()
+
+# Sangría para centrar `content` celdas en `width` (sin división entera).
+fn tui_center(width: Int, content: Int) -> Int
+    room = width - content
+    n = 0
+    while room >= 2
+        room = room - 2
+        n = n + 1
+    n
+
+# Coloca `right` pegado al borde derecho de una línea de `width` celdas.
+fn tui_split_row(left: &String, right: &String, width: Int) -> String ! alloc
+    lw = tui_cells(left)
+    rw = tui_cells(right)
+    if rw <= 0
+        left.dup()
+    elsif lw + rw + 1 > width
+        left + " " + right
+    else
+        left + tui_spaces(width - lw - rw) + right
 
 fn tui_clear() -> Int ! io, alloc
     Fd.new(1).write_str(&(tui_esc(&"[2J") + tui_esc(&"[H") + tui_esc(&"[?25l")))
@@ -137,6 +212,11 @@ fn tui_dimension(size: &String, column: Int) -> Int ! alloc
         i = i + 1
     value
 
+@arena
+fn tui_terminal_size() -> TuiSize ! io, alloc
+    size = tui_size()
+    TuiSize(tui_dimension(&size, 0), tui_dimension(&size, 1))
+
 # Terminal en modo carácter: Ctrl-C llega como byte 3 (no como SIGINT, que cerraría la TUI),
 # el eco de la línea lo hacemos nosotros y las lecturas no esperan al Intro.
 # Devuelve 1 si se pudo activar; si no hay `/bin/sh` o `stty` (p. ej. soso), sigue en modo normal.
@@ -153,66 +233,74 @@ fn tui_tty_off(raw: Int) -> Int ! io, alloc
         tui_sh(&"stty icanon isig echo")
 
 # Logo: "super" tenue + "coder" en negrita, en el mismo tipo de bloque que el resto.
-fn tui_logo_row(left: &String, right: &String) -> Int ! io, alloc
-    tui_nl(&("                " + tui_dim() + left + tui_reset() + tui_bold() + right + tui_reset()))
+fn tui_logo_row(left: &String, right: &String, indent: Int) -> Int ! io, alloc
+    tui_nl(&(tui_spaces(indent) + tui_dim() + left + tui_reset() + tui_bold() + right + tui_reset()))
 
-fn tui_logo() -> Int ! io, alloc
-    _a = tui_logo_row(&"█▀▀▀ █░░█ █▀▀█ █▀▀█ █▀▀▄ ", &"█▀▀▀ █▀▀█ █▀▀█ █▀▀█ █▀▀▄")
-    _b = tui_logo_row(&"▀▀▀█ █░░█ █░░█ █▀▀▀ █░░░ ", &"█░░░ █░░█ █░░█ █▀▀▀ █░░░")
-    tui_logo_row(&"▀▀▀▀ ▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀▀▀▀ ", &"▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀")
+fn tui_logo(indent: Int) -> Int ! io, alloc
+    _a = tui_logo_row(&"█▀▀▀ █░░█ █▀▀█ █▀▀█ █▀▀▄ ", &"█▀▀▀ █▀▀█ █▀▀█ █▀▀█ █▀▀▄", indent)
+    _b = tui_logo_row(&"▀▀▀█ █░░█ █░░█ █▀▀▀ █░░░ ", &"█░░░ █░░█ █░░█ █▀▀▀ █░░░", indent)
+    tui_logo_row(&"▀▀▀▀ ▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀▀▀▀ ", &"▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀", indent)
 
-fn tui_bar_row(extra: &String, side_on: Int, side: &String) -> String ! alloc
-    head = "    " + tui_cyan() + "┃" + tui_reset()
-    if side_on == 0
-        head + extra
-    else
-        head + tui_pad(&extra, 49) + "  " + side
+# Barra superior: marca y modelo a la izquierda, desplazamiento del historial a la derecha.
+fn tui_header(model: &String, offset: Int, width: Int) -> String ! alloc
+    brand = "  " + tui_cyan() + tui_bold() + "◆ supercoder" + tui_reset() + "  "
+    right = ""
+    if offset > 0
+        right = tui_yellow() + "↑ historial +" + int_to_str(offset) + tui_reset()
+    label = tui_clip_plain(&("build · " + model), width - tui_cells(&brand) - tui_cells(&right) - 1)
+    left = brand + tui_dim() + label + tui_reset()
+    tui_split_row(&left, &right, width)
 
-fn tui_agent_row(model: &String, side_on: Int, side: &String) -> String ! alloc
-    plain = 17 + str_len(model)
-    head = "    " + tui_cyan() + "┃" + tui_reset() + "  " + tui_cyan() + tui_bold() + "Build" + tui_reset() + "  " + tui_dim() + model + tui_reset()
-    if side_on == 0
-        head
-    else
-        gap = 0
-        if plain < 54
-            gap = 54 - plain
-        head + tui_spaces(gap) + "  " + side
+fn tui_box_top(width: Int) -> String ! alloc
+    tui_cyan() + "╭" + tui_repeat(&"─", width - 2) + "╮" + tui_reset()
 
-fn tui_stem_row(side_on: Int) -> String ! alloc
-    head = "    " + tui_cyan() + "╹" + tui_reset()
-    if side_on == 0
-        head
-    else
-        head + tui_spaces(49) + "  "
+# La ayuda se recorta dejando un espacio a cada lado para que el «…» no toque la esquina.
+fn tui_box_bottom(width: Int) -> String ! alloc
+    label = "Ctrl-C cancela · Ctrl-V imagen · ↑↓ o PgUp/PgDn historial · /models modelos · exit salir"
+    room = width - 5
+    if room < 1
+        room = 1
+    hint = " " + tui_clip_plain(&label, room) + " "
+    fill = width - 3 - tui_cells(&hint)
+    tui_cyan() + "╰─" + tui_dim() + hint + tui_reset() + tui_cyan() + tui_repeat(&"─", fill) + "╯" + tui_reset()
 
-fn tui_hint_row(side_on: Int) -> String ! alloc
-    head = "    " + tui_dim() + "Ctrl-V imagen   PgUp/PgDn historial   /models modelos   exit salir" + tui_reset()
-    if side_on == 0
-        head
-    else
-        mark = tui_green() + "• " + tui_reset() + tui_bold() + "SuperCoder" + tui_reset() + "  " + tui_dim() + "0.5.0" + tui_reset()
-        head + tui_spaces(39) + "  " + mark
+# Fila del compositor; con la línea vacía muestra una ayuda, y si el texto no cabe su final
+# para que el cursor siga a la vista.
+fn tui_input_line(line: &String, width: Int) -> String ! alloc
+    room = width - 6
+    if room < 1
+        room = 1
+    shown = sk_replace_all(line, &char_to_str(31), &"[Image]")
+    if str_len(&shown) == 0
+        hint = tui_clip_plain(&"escribe tu petición…", room)
+        return tui_cyan() + "│" + tui_reset() + " " + tui_blue() + tui_bold() + "❯" + tui_reset() + " " + tui_dim() + hint + tui_reset() + tui_spaces(room - tui_cells(&hint)) + " " + tui_cyan() + "│" + tui_reset()
+    if tui_cells(&shown) > room
+        shown = tui_tail_cells(&shown, room)
+    tui_cyan() + "│" + tui_reset() + " " + tui_blue() + tui_bold() + "❯" + tui_reset() + " " + shown + tui_spaces(room - tui_cells(&shown)) + " " + tui_cyan() + "│" + tui_reset()
 
-fn tui_prompt_block(top: Int, side_on: Int, model: &String) -> Int ! io, alloc
-    _a = tui_nl(&tui_bar_row(&"", side_on, &""))
-    _b = tui_nl(&tui_bar_row(&"  ", side_on, &""))
-    _c = tui_nl(&tui_agent_row(&model, side_on, &""))
-    _d = tui_nl(&tui_stem_row(side_on))
-    _e = tui_nl(&tui_hint_row(side_on))
-    Fd.new(1).write_str(&(tui_esc(&"[?25h") + tui_cup(top + 1, 8)))
-
+@arena
 fn tui_draw_home(model: &String) -> Int ! io, alloc
     _c = tui_clear()
-    _b = tui_blanks(3)
-    _l = tui_logo()
-    size = tui_size()
-    height = tui_dimension(&size, 0)
+    size = tui_terminal_size()
+    height = size.height
+    width = size.width
     if height < 12
         height = 12
-    top = height - 5
-    _g = Fd.new(1).write_str(&tui_cup(top, 1))
-    _p = tui_prompt_block(top, 0, &model)
+    if width < 20
+        width = 20
+    _b = tui_blanks(3)
+    # El logo necesita 48 celdas; en terminales estrechos se omite y queda el texto.
+    if width >= 54
+        _l = tui_logo(tui_center(width, 48))
+    tag = "escribe tu petición · /models cambia de modelo · exit sale"
+    tagline = tui_clip_plain(&tag, width - 4)
+    _t = tui_nl(&(tui_spaces(tui_center(width, tui_cells(&tagline))) + tui_dim() + tagline + tui_reset()))
+    stamp = tui_clip_plain(&("build · " + model), width - 4)
+    _m = tui_nl(&(tui_spaces(tui_center(width, tui_cells(&stamp))) + tui_dim() + stamp + tui_reset()))
+    top = height - 2
+    picture = tui_cup(top, 1) + tui_box_top(width) + char_to_str(10) + tui_input_line(&"", width) + char_to_str(10) + tui_box_bottom(width)
+    _w = Fd.new(1).write_str(&picture)
+    _cur = Fd.new(1).write_str(&(tui_cup(top + 1, 5) + tui_esc(&"[?25h")))
     top + 1
 
 fn tui_eol(s: &String, i: Int, n: Int) -> Int ! alloc
@@ -248,30 +336,176 @@ fn tui_skip(s: &String, nskip: Int) -> String ! alloc
         else
             tui_skip(&str_slice(s, end + 1, n), nskip - 1)
 
-# Cuenta las filas físicas, ignorando secuencias ANSI y bytes de continuación UTF-8.
-fn tui_line_rows(line: &String, width: Int) -> Int ! alloc
+# Celdas del prefijo visual con el que se pinta una línea del historial.
+fn tui_prefix_cells(line: &String) -> Int ! alloc
+    if tui_starts(&line, &"?   ") != 0
+        6
+    elsif tui_starts(&line, &"tool ") != 0
+        6
+    else
+        4
+
+# Texto de la línea sin el prefijo que lo identifica en el transcript.
+fn tui_body(line: &String) -> String ! alloc
+    n = str_len(line)
+    if tui_starts(&line, &"?   ") != 0
+        str_slice(line, 4, n)
+    elsif tui_starts(&line, &"? ") != 0
+        str_slice(line, 2, n)
+    elsif tui_starts(&line, &"permiso: ") != 0
+        str_slice(line, 9, n)
+    elsif tui_starts(&line, &"U ") != 0
+        str_slice(line, 2, n)
+    elsif tui_starts(&line, &"tool ") != 0
+        str_slice(line, 5, n)
+    elsif tui_starts(&line, &"error: ") != 0
+        str_slice(line, 7, n)
+    elsif tui_starts(&line, &"· ") != 0
+        str_slice(line, 2, n)
+    else
+        line.dup()
+
+# Índice donde corta la fila que empieza en `start`, por palabra y sin partir ANSI ni UTF-8.
+fn tui_wrap_end(s: &String, start: Int, w: Int) -> Int ! alloc
+    n = str_len(s)
+    i = start
+    cells = 0
+    space = 0 - 1
+    while i < n
+        c = str_char(s, i)
+        if c == 27
+            j = i + 1
+            while j < n
+                if str_char(s, j) == 109
+                    break
+                j = j + 1
+            i = j + 1
+        else
+            add = 1
+            if c >= 128
+                if c < 192
+                    add = 0
+            if add != 0
+                if cells + 1 > w
+                    if space > start
+                        return space
+                    if i > start
+                        return i
+                cells = cells + 1
+                if c == 32
+                    space = i
+            i = i + 1
+    n
+
+# Índice del siguiente trozo: tras el corte, se saltan los espacios de la unión.
+fn tui_wrap_next(s: &String, end: Int) -> Int ! alloc
+    n = str_len(s)
+    if end >= n
+        return n
+    if str_char(s, end) != 32
+        return end
+    i = end
+    while i < n
+        if str_char(s, i) == 32
+            i = i + 1
+        else
+            break
+    i
+
+fn tui_wrap_go(s: &String, start: Int, w: Int, out: &mut List[String]) -> Int ! alloc
+    n = str_len(s)
+    if start >= n
+        return 0
+    end = tui_wrap_end(s, start, w)
+    if end <= start
+        end = start + 1
+    _p = sk_sl_push(&mut out, str_slice(s, start, end))
+    next = tui_wrap_next(s, end)
+    if next <= start
+        return 0
+    tui_wrap_go(s, next, w, &mut out)
+
+# Parte `s` en filas de a lo sumo `w` celdas, cortando por palabras; «…» no hace falta aquí.
+fn tui_wrap(s: &String, w: Int) -> List[String] ! alloc
+    out = List.new[String]()
+    if w < 1
+        w = 1
+    if str_len(s) == 0
+        _e = sk_sl_push(&mut out, "")
+        return out
+    _r = tui_wrap_go(s, 0, w, &mut out)
+    out
+
+# Fila ya coloreada: `first` distingue la primera fila (con el icono) de las continuaciones.
+fn tui_style_row(line: &String, chunk: &String, first: Int) -> String ! alloc
+    if tui_starts(&line, &"?   ") != 0
+        "      " + tui_dim() + chunk.dup() + tui_reset()
+    elsif tui_starts(&line, &"? ") != 0
+        if first != 0
+            "  " + tui_cyan() + tui_bold() + "◆ " + tui_reset() + tui_bold() + chunk.dup() + tui_reset()
+        else
+            "    " + tui_bold() + chunk.dup() + tui_reset()
+    elsif tui_starts(&line, &"permiso: ") != 0
+        if first != 0
+            "  " + tui_yellow() + tui_bold() + "⚠ " + chunk.dup() + tui_reset()
+        else
+            "    " + tui_yellow() + chunk.dup() + tui_reset()
+    elsif tui_starts(&line, &"U ") != 0
+        if first != 0
+            "  " + tui_blue() + tui_bold() + "❯ " + chunk.dup() + tui_reset()
+        else
+            "    " + tui_blue() + chunk.dup() + tui_reset()
+    elsif tui_starts(&line, &"tool ") != 0
+        if first != 0
+            "    " + tui_cyan() + "↳ " + chunk.dup() + tui_reset()
+        else
+            "      " + tui_cyan() + chunk.dup() + tui_reset()
+    elsif tui_starts(&line, &"error: ") != 0
+        if first != 0
+            "  " + tui_red() + tui_bold() + "✕ " + chunk.dup() + tui_reset()
+        else
+            "    " + tui_red() + chunk.dup() + tui_reset()
+    elsif tui_starts(&line, &"· ") != 0
+        "    " + tui_dim() + chunk.dup() + tui_reset()
+    elsif first != 0
+        "  " + tui_green() + "✦ " + tui_reset() + sk_replace_all(chunk, &tui_esc(&"[90m"), &tui_cyan())
+    else
+        "    " + sk_replace_all(chunk, &tui_esc(&"[90m"), &tui_cyan())
+
+# Filas físicas ya pintadas de una línea del historial: envuelve por palabras y sangra la
+# continuación para que siga alineada bajo el texto, no bajo el borde izquierdo.
+fn tui_line_wrap(line: &String, width: Int) -> List[String] ! alloc
+    out = List.new[String]()
+    if str_len(line) == 0
+        _z = sk_sl_push(&mut out, "")
+        return out
+    w = width - tui_prefix_cells(line)
+    if w < 8
+        w = 8
+    chunks = tui_wrap(&tui_body(line), w)
+    # Los atajos del permiso van al final de su última fila; si no caben, en una fila aparte.
+    hint = ""
+    if tui_starts(&line, &"permiso: ") != 0
+        hint = tui_dim() + "   S permitir · A siempre · N denegar" + tui_reset()
     i = 0
-    cells = 6
-    if tui_starts(&line, &"U ") != 0
-        cells = 0
-    escape = 0
-    while i < str_len(line)
-        c = str_char(line, i)
-        if escape != 0
-            if c == 109
-                escape = 0
-        elsif c == 27
-            escape = 1
-        elsif c < 128
-            cells = cells + 1
-        elsif c >= 192
-            cells = cells + 1
+    while i < chunks.len()
+        first = 0
+        if i == 0
+            first = 1
+        row = tui_style_row(line, chunks.get(i), first)
+        if i == chunks.len() - 1
+            if str_len(&hint) > 0
+                if tui_cells(&row) + tui_cells(&hint) <= width
+                    row = row + hint
+                else
+                    _a = sk_sl_push(&mut out, row)
+                    row = "    " + tui_dim() + tui_clip_plain(&"S permitir · A siempre · N denegar", width - 4) + tui_reset()
+        _q = sk_sl_push(&mut out, row)
         i = i + 1
-    rows = 1
-    while cells >= width
-        cells = cells - width
-        rows = rows + 1
-    rows
+    out
+
+fn tui_line_rows(line: &String, width: Int) -> Int ! alloc
+    tui_line_wrap(line, width).len()
 
 fn tui_tail(s: &String, limit: Int, width: Int) -> String ! alloc
     view = s.dup()
@@ -296,53 +530,20 @@ fn tui_starts(s: &String, p: &String) -> Int ! alloc
     else
         str_eq(str_slice(s, 0, n), p)
 
-fn tui_title() -> String ! alloc
-    tui_bold() + "default" + tui_reset()
-
-fn tui_user_row(text: &String, side: &String, width: Int) -> String ! alloc
-    "    " + tui_blue() + tui_bold() + "❯ " + tui_reset() + text + side
-
-fn tui_tool_row(line: &String, side: &String, width: Int) -> String ! alloc
-    visible = str_slice(line, 5, str_len(line))
-    plain = 8 + str_len(visible)
-    head = "    " + tui_cyan() + "↳ " + tui_reset() + tui_dim() + visible + tui_reset()
-    gap = 0
-    if plain < width - 1
-        gap = width - 1 - plain
-    head + tui_spaces(gap) + side
-
-fn tui_text_row(line: &String, side: &String, width: Int) -> String ! alloc
-    "      " + tui_green() + "✦ " + tui_reset() + line
-
-fn tui_show_line(line: &String, row: Int, width: Int) -> String ! alloc
-    side = ""
-    if row == 2
-        side = tui_title()
-    if tui_starts(&line, &"? ") != 0
-        "    " + tui_cyan() + tui_bold() + "┃ " + str_slice(line, 2, str_len(line)) + tui_reset()
-    elsif tui_starts(&line, &"permiso: ") != 0
-        "    " + tui_cyan() + tui_bold() + "┃ " + line + tui_reset()
-    elsif tui_starts(&line, &"U ") != 0
-        tui_user_row(&str_slice(line, 2, str_len(line)), &"", width)
-    elsif tui_starts(&line, &"tool ") != 0
-        tui_tool_row(&line, &"", width)
-    else
-        thought = sk_replace_all(&line, &tui_esc(&"[90m"), &tui_cyan())
-        tui_text_row(&thought, &"", width)
-
-fn tui_paint(s: &String, i: Int, row: Int, width: Int) -> Int ! io, alloc
+# Todas las filas físicas del transcript, ya coloreadas y envueltas.
+fn tui_screen_rows(s: &String, width: Int) -> List[String] ! alloc
+    out = List.new[String]()
     n = str_len(s)
-    if i >= n
-        0
-    else
+    i = 0
+    while i < n
         end = tui_eol(&s, i, n)
-        line = str_slice(s, i, end)
-        _w = tui_nl(&tui_show_line(&line, row, width))
-        if end >= n
-            tui_line_rows(&line, width)
-        else
-            rows = tui_line_rows(&line, width)
-            rows + tui_paint(&s, end + 1, row + rows, width)
+        rows = tui_line_wrap(&str_slice(&s, i, end), width)
+        j = 0
+        while j < rows.len()
+            _p = sk_sl_push(&mut out, rows.get(j).dup())
+            j = j + 1
+        i = end + 1
+    out
 
 # Segundos enteros de `ms` (Sal no trae división entera en este proyecto).
 fn tui_secs_go(ms: Int, acc: Int) -> Int
@@ -354,43 +555,53 @@ fn tui_secs_go(ms: Int, acc: Int) -> Int
 fn tui_secs(ms: Int) -> Int
     tui_secs_go(ms, 0)
 
-# Texto de la fila de espera: "trabajando  7 s" mientras el hijo no manda nada.
-fn tui_wait_text(ms: Int) -> String ! alloc
-    "trabajando  " + int_to_str(tui_secs(ms)) + " s"
+# Rueda que gira mientras el hijo no manda nada (paso de un fotograma por segundo).
+fn tui_spinner(ms: Int) -> String ! alloc
+    frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+    idx = tui_secs(ms)
+    while idx >= 10
+        idx = idx - 10
+    start = idx * 3
+    str_slice(&frames, start, start + 3)
 
-fn tui_wait_row(text: &String) -> String ! alloc
-    "      " + tui_dim() + "· " + text + tui_reset()
+# Texto de la fila de espera: rueda y segundos transcurridos del turno.
+fn tui_wait_text(ms: Int) -> String ! alloc
+    tui_cyan() + tui_spinner(ms) + tui_reset() + " " + tui_dim() + "trabajando · " + int_to_str(tui_secs(ms)) + " s" + tui_reset()
+
+fn tui_wait_row(text: &String, width: Int) -> String ! alloc
+    tui_split_row(&("  " + text), &(tui_dim() + "Ctrl-C cancela" + tui_reset()), width)
 
 # Construye el fotograma completo antes de escribirlo, sin borrar primero la pantalla.
-fn tui_frame(transcript: &String, status: &String, model: &String, offset: Int) -> String ! io, alloc
-    size = tui_size()
-    height = tui_dimension(&size, 0)
-    width = tui_dimension(&size, 1)
+# `draft` es lo tecleado durante el turno: se ve en el compositor mientras el hijo trabaja.
+fn tui_frame(transcript: &String, status: &String, model: &String, offset: Int, draft: &String) -> String ! io, alloc
+    size = tui_terminal_size()
+    height = size.height
+    width = size.width
     if height < 12
         height = 12
     if width < 20
         width = 20
     source = tui_history_end(transcript, offset)
-    view = tui_tail(&source, height - 8, width)
-    out = tui_esc(&"[H") + tui_esc(&"[K") + "\n"
-    n = 0
-    i = 0
-    while i < str_len(view)
-        end = tui_eol(&view, i, str_len(view))
-        line = str_slice(&view, i, end)
-        out = out + tui_show_line(&line, n + 2, width) + tui_esc(&"[K") + "\n"
-        n = n + tui_line_rows(&line, width)
-        i = end + 1
+    limit = height - 5
+    if limit < 3
+        limit = 3
+    rows = tui_screen_rows(&source, width)
+    first = rows.len() - limit
+    if first < 0
+        first = 0
+    out = tui_esc(&"[H") + tui_header(&model, offset, width) + tui_esc(&"[K") + "\n"
+    i = first
+    while i < rows.len()
+        out = out + rows.get(i).dup() + tui_esc(&"[K") + "\n"
+        i = i + 1
     out = out + tui_esc(&"[J")
     if str_len(status) > 0
-        out = out + tui_cup(height - 6, 1) + tui_wait_row(status) + tui_esc(&"[K")
-    top = height - 5
-    out = out + tui_cup(top, 1) + tui_bar_row(&"", 0, &"") + tui_esc(&"[K") + "\n"
-    out = out + tui_bar_row(&"  ", 0, &"") + tui_esc(&"[K") + "\n"
-    out = out + tui_agent_row(model, 0, &"") + tui_esc(&"[K") + "\n"
-    out = out + tui_stem_row(0) + tui_esc(&"[K") + "\n"
-    out = out + tui_hint_row(0) + tui_esc(&"[K")
-    out + tui_esc(&"[J") + tui_cup(top + 1, 8) + tui_esc(&"[?25h")
+        out = out + tui_cup(height - 3, 1) + tui_wait_row(status, width) + tui_esc(&"[K")
+    top = height - 2
+    out = out + tui_cup(top, 1) + tui_box_top(width) + tui_esc(&"[K") + "\n"
+    out = out + tui_input_line(draft, width) + tui_esc(&"[K") + "\n"
+    out = out + tui_box_bottom(width) + tui_esc(&"[K")
+    out + tui_cup(top + 1, 5) + tui_esc(&"[?25h")
 
 # Omite del final las líneas anteriores al desplazamiento solicitado.
 fn tui_history_end(s: &String, offset: Int) -> String ! alloc
@@ -410,31 +621,105 @@ fn tui_history_end(s: &String, offset: Int) -> String ! alloc
         i = i + 1
     s.dup()
 
-fn tui_draw_at(sid: &String, status: &String, model: &String, preview: &String, offset: Int) -> Int ! io, alloc
+@arena
+fn tui_draw_at(sid: &String, status: &String, model: &String, preview: &String, offset: Int, draft: &String) -> Int ! io, alloc
     transcript = ev_tui_log_read(&sid) + preview
-    picture = tui_frame(&transcript, status, model, offset)
+    picture = tui_frame(&transcript, status, model, offset, draft)
     _w = Fd.new(1).write_str(&picture)
-    size = tui_size()
-    height = tui_dimension(&size, 0)
+    size = tui_terminal_size()
+    height = size.height
     if height < 12
         height = 12
-    height - 4
+    height - 1
+
+@arena
+fn tui_log_is_empty(sid: &String) -> Int ! io, alloc
+    if str_len(ev_tui_log_read(sid)) == 0
+        return 1
+    0
+
+@arena
+fn tui_log_count(sid: &String) -> Int ! io, alloc
+    tui_count(&ev_tui_log_read(sid))
 
 fn tui_draw_session2(sid: &String, status: &String, model: &String) -> Int ! io, alloc
-    tui_draw_at(&sid, status, model, &"", 0)
+    tui_draw_at(&sid, status, model, &"", 0, &"")
 
 fn tui_draw_session(sid: &String, model: &String) -> Int ! io, alloc
     tui_draw_session2(&sid, &"", model)
 
-fn tui_draw_stream(sid: &String, status: &String, model: &String, preview: &String) -> Int ! io, alloc
-    tui_draw_at(&sid, status, model, preview, 0)
+fn tui_draw_stream(sid: &String, status: &String, model: &String, preview: &String, draft: &String) -> Int ! io, alloc
+    tui_draw_at(&sid, status, model, preview, 0, draft)
+
+# Limita la previsualización viva: la respuesta completa llega en el evento `text` final.
+fn tui_stream_append(current: &String, piece: &String) -> String ! alloc
+    marker = "[... salida anterior omitida ...]" + char_to_str(10)
+    combined = current.dup() + piece
+    limit = 32768
+    if str_len(&combined) <= limit
+        return combined
+    room = limit - str_len(&marker)
+    start = str_len(&combined) - room
+    # No empezar en mitad de un carácter UTF-8.
+    while start < str_len(&combined)
+        c = str_char(&combined, start)
+        if c < 128
+            break
+        if c > 191
+            break
+        start = start + 1
+    marker + str_slice(&combined, start, str_len(&combined))
 
 # Eco de la línea que se está escribiendo (modo carácter: el terminal no hace eco).
 fn tui_input_echo(row: Int, line: &String, raw: Int) -> Int ! io, alloc
     if raw == 0
         0
     else
-        Fd.new(1).write_str(&(tui_cup(row, 8) + sk_replace_all(line, &char_to_str(31), &"[Image]") + tui_esc(&"[K")))
+        size = tui_terminal_size()
+        width = size.width
+        if width < 20
+            width = 20
+        room = width - 6
+        if room < 1
+            room = 1
+        cells = tui_min(tui_cells(&sk_replace_all(line, &char_to_str(31), &"[Image]")), room)
+        picture = tui_cup(row, 1) + tui_input_line(line, width) + tui_esc(&"[K") + tui_cup(row, 5 + cells)
+        Fd.new(1).write_str(&picture)
+
+# Últimas `w` celdas de `s`, empezando en una frontera de carácter UTF-8.
+fn tui_tail_cells(s: &String, w: Int) -> String ! alloc
+    n = str_len(s)
+    i = n
+    cells = 0
+    while i > 0
+        if cells >= w
+            break
+        i = tui_drop_go(s, i - 1)
+        cells = cells + 1
+    str_slice(s, i, n)
+
+# Adjuntos (marcadores 31) que había en un trozo de la línea.
+fn tui_image_count(s: &String) -> Int ! alloc
+    i = 0
+    n = 0
+    while i < str_len(s)
+        if str_char(s, i) == 31
+            n = n + 1
+        i = i + 1
+    n
+
+# Final de `s` tras borrar la palabra anterior, como Ctrl-W en el shell: se lleva los
+# espacios finales y la palabra, y deja el hueco que la separaba del texto anterior.
+fn tui_drop_word_go(s: &String, i: Int, space: Int) -> Int ! alloc
+    if i <= 0
+        0
+    elsif str_char(s, i - 1) == 32
+        if space != 0
+            tui_drop_word_go(s, i - 1, 1)
+        else
+            i
+    else
+        tui_drop_word_go(s, i - 1, 0)
 
 # Índice donde empieza el último carácter UTF-8 de `s` (borrado con retroceso).
 fn tui_drop_go(s: &String, i: Int) -> Int ! alloc
@@ -498,9 +783,37 @@ fn tui_escape_key() -> String ! io, alloc
     if c == 54
         _skip = tui_skip_esc(1)
         return "down"
+    if c == 65
+        return "hist_up"
+    if c == 66
+        return "hist_down"
     if c < 64
         _skip = tui_skip_esc(3)
     ""
+
+# Suma una tecla a lo tecleado durante el turno y descarta lo que no sea texto:
+# flechas y demás escapes, Ctrl-V, Ctrl-U (limpia), Ctrl-W (palabra) y retroceso.
+fn tui_typeahead_add(pending: &String, key: &String) -> String ! io, alloc
+    if str_len(key) <= 0
+        return pending.dup()
+    c = str_char(key, 0)
+    if c == 27
+        _skip = tui_skip_esc(2)
+        return pending.dup()
+    if c == 8
+        return tui_drop_last(pending)
+    if c == 127
+        return tui_drop_last(pending)
+    if c == 21
+        return ""
+    if c == 23
+        return str_slice(pending, 0, tui_drop_word_go(pending, str_len(pending), 1))
+    if c == 22
+        return pending.dup()
+    if c < 32
+        if c != 10
+            return pending.dup()
+    pending + key
 
 # Un byte de entrada sin esperar ("" si no hay nada): así se ve Ctrl-C durante un turno.
 fn tui_key() -> String ! io, alloc
@@ -537,6 +850,45 @@ fn tui_vision_ok(model: &String) -> Int ! io, alloc
         return 1
     0
 
+# Mensajes ya enviados («U » del historial), del más antiguo al más reciente. Las líneas con
+# imágenes se omiten: el historial guarda «[Image]», que no se puede reenviar como adjunto.
+fn tui_input_history(sid: &String) -> List[String] ! io, alloc
+    s = ev_tui_log_read(sid)
+    out = List.new[String]()
+    n = str_len(&s)
+    i = 0
+    while i < n
+        end = tui_eol(&s, i, n)
+        line = str_slice(&s, i, end)
+        if tui_starts(&line, &"U ") != 0
+            body = str_slice(&line, 2, str_len(&line))
+            if sk_contains(&body, &"[Image]") == 0
+                _a = out.push(body)
+        i = end + 1
+    out
+
+# Última posición de `line` en el historial (flecha arriba), o -1 si no está.
+fn tui_history_last(h: &List[String], line: &String) -> Int ! alloc
+    i = h.len() - 1
+    found = -1
+    while i >= 0
+        if found < 0
+            if str_eq(h.get(i), line) != 0
+                found = i
+        i = i - 1
+    found
+
+# Primera posición de `line` en el historial (flecha abajo), o -1 si no está.
+fn tui_history_first(h: &List[String], line: &String) -> Int ! alloc
+    i = 0
+    found = -1
+    while i < h.len()
+        if found < 0
+            if str_eq(h.get(i), line) != 0
+                found = i
+        i = i + 1
+    found
+
 # Texto tecleado mientras corría el turno anterior, listo para el siguiente mensaje.
 fn tui_typeahead(left: &List[String]) -> String ! alloc
     out = ""
@@ -553,26 +905,26 @@ fn tui_read_line_go(sid: &String, acc: &String, row: Int, raw: Int, model: &Stri
     if raw == 0
         n = Fd.new(0).read(bytes_ptr(buf), 1)
     else
-        size = tui_size()
-        old_width = tui_dimension(&size, 1)
+        size = tui_terminal_size()
+        old_width = size.width
         n = Fd.new(0).read_timeout(bytes_ptr(buf), 1, 500)
         while n < 0
-            size = tui_size()
-            height = tui_dimension(&size, 0)
-            width = tui_dimension(&size, 1)
+            size = tui_terminal_size()
+            height = size.height
+            width = size.width
             if height < 12
                 height = 12
-            if height - 4 != current_row
-                if str_len(ev_tui_log_read(&sid)) == 0
+            if height - 1 != current_row
+                if tui_log_is_empty(&sid) != 0
                     current_row = tui_draw_home(model)
                 else
-                    current_row = tui_draw_at(&sid, &"", model, &"", offset)
+                    current_row = tui_draw_at(&sid, &"", model, &"", offset, &"")
                 _echo = tui_input_echo(current_row, acc, raw)
             elsif width != old_width
-                if str_len(ev_tui_log_read(&sid)) == 0
+                if tui_log_is_empty(&sid) != 0
                     current_row = tui_draw_home(model)
                 else
-                    current_row = tui_draw_at(&sid, &"", model, &"", offset)
+                    current_row = tui_draw_at(&sid, &"", model, &"", offset, &"")
                 _echo = tui_input_echo(current_row, acc, raw)
             old_width = width
             n = Fd.new(0).read_timeout(bytes_ptr(buf), 1, 500)
@@ -598,6 +950,21 @@ fn tui_read_line_go(sid: &String, acc: &String, row: Int, raw: Int, model: &Stri
             nacc = tui_delete_input(acc, images)
             _p = tui_input_echo(current_row, &nacc, raw)
             tui_read_line_go(&sid, &nacc, current_row, raw, model, offset, images, allow_image, vision_ok)
+        elsif c == 21
+            _clean = clipboard_cleanup(images)
+            _p = tui_input_echo(current_row, &"", raw)
+            tui_read_line_go(&sid, &"", current_row, raw, model, offset, images, allow_image, vision_ok)
+        elsif c == 23
+            end = tui_drop_word_go(acc, str_len(acc), 1)
+            removed = tui_image_count(&str_slice(acc, end, str_len(acc)))
+            while removed > 0
+                if images.len() > 0
+                    path = images.pop()
+                    _r = clipboard_remove(&path)
+                removed = removed - 1
+            nacc = str_slice(acc, 0, end)
+            _p = tui_input_echo(current_row, &nacc, raw)
+            tui_read_line_go(&sid, &nacc, current_row, raw, model, offset, images, allow_image, vision_ok)
         elsif c == 127
             nacc = tui_delete_input(acc, images)
             _p = tui_input_echo(current_row, &nacc, raw)
@@ -618,7 +985,29 @@ fn tui_read_line_go(sid: &String, acc: &String, row: Int, raw: Int, model: &Stri
         elsif c == 27
             key = tui_escape_key()
             next = offset
-            count = tui_count(&ev_tui_log_read(&sid))
+            count = tui_log_count(&sid)
+            if str_eq(key, "hist_up") != 0
+                # Con imágenes adjuntas no se navega: el historial no conserva los adjuntos.
+                if images.len() == 0
+                    h = tui_input_history(&sid)
+                    if h.len() > 0
+                        at = tui_history_last(&h, acc)
+                        nacc = h.get(h.len() - 1)
+                        if at > 0
+                            nacc = h.get(at - 1)
+                        _p = tui_input_echo(current_row, &nacc, raw)
+                        return tui_read_line_go(&sid, &nacc, current_row, raw, model, offset, images, allow_image, vision_ok)
+            elsif str_eq(key, "hist_down") != 0
+                if images.len() == 0
+                    h = tui_input_history(&sid)
+                    if h.len() > 0
+                        at = tui_history_first(&h, acc)
+                        nacc = ""
+                        if at >= 0
+                            if at + 1 < h.len()
+                                nacc = h.get(at + 1)
+                        _p = tui_input_echo(current_row, &nacc, raw)
+                        return tui_read_line_go(&sid, &nacc, current_row, raw, model, offset, images, allow_image, vision_ok)
             if str_eq(key, "up") != 0
                 next = offset + 5
                 if next >= count
@@ -630,7 +1019,7 @@ fn tui_read_line_go(sid: &String, acc: &String, row: Int, raw: Int, model: &Stri
                 if next < 0
                     next = 0
             if next != offset
-                new_row = tui_draw_at(&sid, &"", model, &"", next)
+                new_row = tui_draw_at(&sid, &"", model, &"", next, &"")
                 _p = tui_input_echo(new_row, acc, raw)
                 return tui_read_line_go(&sid, acc, new_row, raw, model, next, images, allow_image, vision_ok)
             tui_read_line_go(&sid, acc, current_row, raw, model, offset, images, allow_image, vision_ok)
@@ -638,7 +1027,7 @@ fn tui_read_line_go(sid: &String, acc: &String, row: Int, raw: Int, model: &Stri
             tui_read_line_go(&sid, acc, current_row, raw, model, offset, images, allow_image, vision_ok)
         else
             nacc = acc + char_to_str(c)
-            _p = tui_input_echo(row, &nacc, raw)
+            _p = tui_input_echo(current_row, &nacc, raw)
             tui_read_line_go(&sid, &nacc, current_row, raw, model, offset, images, allow_image, vision_ok)
 
 # Una respuesta tecleada durante la espera puede incluir ya Intro.
@@ -779,7 +1168,7 @@ fn tui_log_tool(sid: &String, d: &JsonDoc, ev: Int) -> Int ! io, alloc
 
 # Pregunta si se concede un permiso: devuelve la respuesta para el hijo.
 fn tui_ask_permission(sid: &String, title: &String, model: &String, raw: Int, pending: &String) -> String ! io, alloc
-    _l = ev_tui_log_add(&sid, &("permiso: " + title + "  Pulsa S: permitir · A: siempre · N: denegar"))
+    _l = ev_tui_log_add(&sid, &("permiso: " + title))
     row = tui_draw_session(&sid, &model)
     ans = ""
     if str_len(pending) > 0
@@ -805,7 +1194,7 @@ fn tui_ask_question(sid: &String, question: &String, options: &JsonDoc, node: In
         _o = ev_tui_log_add(&sid, &("?   " + int_to_str(i) + ". " + json_str(options, child)))
         i = i + 1
         child = json_next(options, child)
-    _h = ev_tui_log_add(&sid, &"? Pulsa el número de una opción o escribe una respuesta y pulsa Intro")
+    _h = ev_tui_log_add(&sid, &"· Pulsa el número de una opción o escribe una respuesta y pulsa Intro")
     row = tui_draw_session(&sid, model)
     first = ""
     answer = ""
@@ -883,6 +1272,7 @@ fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, imag
         _e = ev_tui_log_add(&sid, &("error: no se pudo lanzar " + bin))
         return 0
     t0 = now_ms()
+    last_draw_ms = t0 - 100
     seen = 0 - 1
     stream_text = ""
     cancel = 0
@@ -900,7 +1290,10 @@ fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, imag
                 _c = ev_tui_log_add(&sid, &"· turno cancelado")
             0
         else
-            pending = pending + key
+            before = pending.dup()
+            pending = tui_typeahead_add(&pending, &key)
+            if str_len(&before) != str_len(&pending)
+                tui_draw_stream(&sid, &tui_wait_text(now_ms() - t0), &model, &ev_think_style(&stream_text), &pending)
             0
         # Espera corta: si el hijo calla, repintamos el estado para que se vea que sigue en marcha.
         raw = child_read_line_idle(h, 700)
@@ -910,7 +1303,8 @@ fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, imag
                 0
             else
                 seen = secs
-                tui_draw_stream(&sid, &tui_wait_text(now_ms() - t0), &model, &stream_text)
+                last_draw_ms = now_ms()
+                tui_draw_stream(&sid, &tui_wait_text(now_ms() - t0), &model, &stream_text, &pending)
         elsif str_eq(raw, char_to_str(4)) != 0
             go = 0
         else
@@ -919,12 +1313,18 @@ fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, imag
             if json_ok(&d) != 0
                 r = json_root(&d)
                 t = json_get_str(&d, r, &"type")
+                draw = 1
                 if str_eq(t, "text") != 0
                     _t = ev_tui_log_add(&sid, &ev_think_style(&json_get_str(&d, json_get(&d, r, &"part"), &"text")))
                     stream_text = ""
                 elsif str_eq(t, "text_delta") != 0
                     piece = json_get_str(&d, json_get(&d, r, &"part"), &"text")
-                    stream_text = stream_text + piece
+                    stream_text = tui_stream_append(&stream_text, &piece)
+                    now = now_ms()
+                    if now - last_draw_ms < 100
+                        draw = 0
+                    else
+                        last_draw_ms = now
                 elsif str_eq(t, "status") != 0
                     _st = ev_tui_log_add(&sid, &("· " + json_get_str(&d, json_get(&d, r, &"part"), &"text")))
                 elsif str_eq(t, "error") != 0
@@ -950,7 +1350,9 @@ fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, imag
                     msg = jb_obj(&(jb_kv(&"type", &json_quote(&"permission_reply")) + "," + jb_kv(&"id", &json_quote(&json_get_str(&d, pt, &"id"))) + "," + jb_kv(&"reply", &json_quote(&reply))))
                     _w = child_write_line(h, &msg)
                 if str_eq(t, "permission_request") == 0
-                    _dr = tui_draw_stream(&sid, &tui_wait_text(now_ms() - t0), &model, &ev_think_style(&stream_text))
+                    if draw != 0
+                        last_draw_ms = now_ms()
+                        _dr = tui_draw_stream(&sid, &tui_wait_text(now_ms() - t0), &model, &ev_think_style(&stream_text), &pending)
                 0
             else
                 0
@@ -970,15 +1372,15 @@ fn tui_models_text(model: &String) -> String ! io, alloc
     d = cfg_doc(&cf)
     models = json_get(&d, json_root(&d), &"models")
     if models < 0
-        return "modelos: configura `models` en supercoder.json; también puedes usar /model ID"
-    out = "modelos disponibles:"
+        return "· configura `models` en supercoder.json; también puedes usar /model ID"
+    out = "· modelos disponibles:"
     child = json_first(&d, models)
     while child >= 0
         key = json_key(&d, child)
         mark = "  "
         if str_eq(key, model) != 0
             mark = "* "
-        out = out + char_to_str(10) + mark + key
+        out = out + char_to_str(10) + "· " + mark + key
         child = json_next(&d, child)
     out
 
@@ -997,7 +1399,7 @@ fn tui_loop_go(sid: &String, turn: Int, model: String, rw: Int, armed: Int, visi
     while running != 0
         row = 0
         if current_turn <= 0
-            if str_len(ev_tui_log_read(&sid)) == 0
+            if tui_log_is_empty(&sid) != 0
                 row = tui_draw_home(&current_model)
             else
                 row = tui_draw_session(&sid, &current_model)
@@ -1050,6 +1452,9 @@ fn tui_loop_go(sid: &String, turn: Int, model: String, rw: Int, armed: Int, visi
             current_armed = 0
         else
             visible = sk_replace_all(&line, &char_to_str(31), &"[Image]")
+            # Un renglón en blanco separa cada turno del anterior en el historial.
+            if tui_log_is_empty(&sid) == 0
+                _sep = ev_tui_log_add(&sid, &"")
             _u = ev_tui_log_add(&sid, &("U " + visible))
             # Pinta ya el mensaje del usuario y el estado de espera, sin aguardar al primer evento.
             _d = tui_draw_session2(&sid, &tui_wait_text(0), &current_model)
