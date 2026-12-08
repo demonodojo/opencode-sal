@@ -11,6 +11,7 @@ import "src/config.sal"
 import "src/clipboard.sal"
 import "src/events.sal"
 import "src/osc.sal"
+import "src/skills.sal"
 import "src/util.sal"
 
 struct TuiSize
@@ -125,6 +126,7 @@ fn tui_commands() -> List[String] ! alloc
     _c = out.push("/model".dup())
     _d = out.push("/exit".dup())
     _e = out.push("/quit".dup())
+    _f = out.push("/skills".dup())
     out
 
 # Comando (o prefijo común de los candidatos) para `token`, o "" si no hay ninguno.
@@ -765,7 +767,7 @@ fn tui_wait_text(ms: Int) -> String ! alloc
 # Ayuda que se añade al historial con /help.
 fn tui_help_text() -> String ! alloc
     sep = char_to_str(10)
-    "· atajos de la línea:" + sep + "·   Intro envía · ←→ mueven el cursor · Inicio/Fin (Ctrl-A/Ctrl-E)" + sep + "·   en las preguntas, un clic elige la opción" + sep + "·   el texto del terminal se puede seleccionar fuera de las preguntas" + sep + "·   Supr borra · Ctrl-W la palabra anterior · Ctrl-U hasta el inicio · Ctrl-K hasta el final" + sep + "·   ↑↓ recorren los mensajes enviados · PgUp/PgDn desplazan el historial" + sep + "·   Tab completa el comando que escribes (/he → /help)" + sep + "·   Ctrl-V pega una imagen · escribe su ruta y pulsa Intro para adjuntarla" + sep + "· comandos:" + sep + "·   /models lista los modelos · /model ID cambia de modelo · /help esta ayuda · exit sale"
+    "· atajos de la línea:" + sep + "·   Intro envía · ←→ mueven el cursor · Inicio/Fin (Ctrl-A/Ctrl-E)" + sep + "·   en las preguntas, un clic elige la opción" + sep + "·   el texto del terminal se puede seleccionar fuera de las preguntas" + sep + "·   Supr borra · Ctrl-W la palabra anterior · Ctrl-U hasta el inicio · Ctrl-K hasta el final" + sep + "·   ↑↓ recorren los mensajes enviados · PgUp/PgDn desplazan el historial" + sep +         "·   Tab completa el comando que escribes (/he → /help)" + sep + "·   Ctrl-V pega una imagen · escribe su ruta y pulsa Intro para adjuntarla" + sep + "· comandos:" + sep + "·   /models lista los modelos · /model ID cambia de modelo · /skills lista los skills · /help esta ayuda · exit sale" + sep + "·   escribe /NOMBRE para invocar un skill de .agents/skills, .claude/skills…"
 
 fn tui_wait_row(text: &String, width: Int) -> String ! alloc
     tui_split_row(&("  " + text), &(tui_dim() + "Ctrl-C cancela" + tui_reset()), width)
@@ -1823,6 +1825,22 @@ fn tui_models_text(model: &String) -> String ! io, alloc
         child = json_next(&d, child)
     out
 
+# Skills que ve el modelo, con su descripción y cómo invocarlos desde la TUI.
+fn tui_skills_text() -> String ! io, alloc
+    all = skills_scan()
+    if all.len() == 0
+        return "· no hay skills; crea .agents/skills/NOMBRE/SKILL.md"
+    out = "· skills disponibles (invócalos con /nombre):"
+    i = 0
+    while i < all.len()
+        e = all.get(i)
+        mark = ""
+        if skill_entry_model_ok(&e) == 0
+            mark = " (solo /nombre)"
+        out = out + char_to_str(10) + "· " + skill_entry_name(&e) + mark + " — " + tui_clip_plain(&skill_entry_desc(&e), 48)
+        i = i + 1
+    out
+
 fn tui_model_arg(line: &String) -> String ! alloc
     if str_len(line) <= 7
         ""
@@ -1875,6 +1893,10 @@ fn tui_loop_go(sid: &String, turn: Int, model: String, rw: Int, armed: Int, visi
             current_armed = 0
         elsif str_eq(command_line, "/models") != 0
             _m = ev_tui_log_add(&sid, &tui_models_text(&current_model))
+            _d = tui_draw_session(&sid, &current_model)
+            current_armed = 0
+        elsif str_eq(command_line, "/skills") != 0
+            _s = ev_tui_log_add(&sid, &tui_skills_text())
             _d = tui_draw_session(&sid, &current_model)
             current_armed = 0
         elsif tui_starts(&command_line, &"/model ") != 0
