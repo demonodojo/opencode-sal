@@ -19,6 +19,7 @@ import "src/agents.sal"
 import "src/memory.sal"
 import "src/skills.sal"
 import "src/diagnostics.sal"
+import "src/lsp.sal"
 import "src/format.sal"
 import "src/hooks.sal"
 import "src/perm.sal"
@@ -312,6 +313,12 @@ fn tool_edit_extra(c: &mut Ctx, canon: &String, args_text: &String, out: &String
                 notes = notes + char_to_str(10) + diag
             else
                 notes = diag
+        lspd = lsp_apply(c, &path)
+        if str_len(&lspd) > 0
+            if str_len(&notes) > 0
+                notes = notes + char_to_str(10) + lspd
+            else
+                notes = lspd
     hook = tool_edit_hook(c, canon, args_text, out, prev)
     if str_len(&hook) == 0
         return notes

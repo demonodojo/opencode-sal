@@ -105,6 +105,8 @@ struct RunOptions
     depth: Int
     files: String
     osc_flag: Int
+    mode_flag: String
+    sandbox_flag: Int
 
 method RunOptions.run(&self) -> Int ! io, alloc
     c = ctx_new()
@@ -117,6 +119,18 @@ method RunOptions.run(&self) -> Int ! io, alloc
     x = ctx_set_interactive(&mut c, self.interactive)
     x = ctx_set_yes(&mut c, self.yes)
     x = ctx_set_osc(&mut c, self.osc_flag)
+    mode = perm_mode_for(&c, &self.mode_flag)
+    x = ctx_set_mode(&mut c, &mode)
+    okm = perm_mode_save(&c, &mode)
+    sandbox = 0
+    if self.sandbox_flag != 0
+        sandbox = 1
+    elsif cfg_sandbox(&cfg) != 0
+        sandbox = 1
+    # full access corre sin confinamiento: el usuario ha pedido el control total.
+    if str_eq(&mode, "full") != 0
+        sandbox = 0
+    x = ctx_set_sandbox(&mut c, sandbox)
     ag = agent_find(&self.agent_name)
     if ag_found(&ag) == 0
         x = ev_error(&c, &("Unknown agent '" + self.agent_name + "'. Available agents:" + char_to_str(10) + agents_describe(0)))
@@ -161,7 +175,7 @@ method RunOptions.run(&self) -> Int ! io, alloc
 
 # `supercoder tool NOMBRE JSON`: ejecuta una herramienta sin modelo (depuración y pruebas).
 # Escribe la salida por stdout y devuelve 0 si fue bien, 1 si la herramienta falló.
-fn run_tool(name: &String, args: &String, yes: Int) -> Int ! io, alloc
+fn run_tool(name: &String, args: &String, yes: Int, mode_flag: &String, sandbox_flag: Int) -> Int ! io, alloc
     c = ctx_new()
     cfg = cfg_load()
     x = ctx_set_cfg(&mut c, cfg)
@@ -169,6 +183,17 @@ fn run_tool(name: &String, args: &String, yes: Int) -> Int ! io, alloc
     x = ctx_set_session(&mut c, &"tool")
     x = ctx_set_agent(&mut c, &"build")
     x = ctx_set_yes(&mut c, yes)
+    mode = perm_mode_for(&c, &mode_flag)
+    x = ctx_set_mode(&mut c, &mode)
+    sandbox = 0
+    if sandbox_flag != 0
+        sandbox = 1
+    elsif cfg_sandbox(&cfg) != 0
+        sandbox = 1
+    if str_eq(&mode, "full") != 0
+        sandbox = 0
+    x = ctx_set_sandbox(&mut c, sandbox)
+    okm = perm_mode_save(&c, &mode)
     ag = agent_find(&"build")
     x = ctx_set_allow(&mut c, &ag_allow(&ag))
     x = ctx_set_agent_perm(&mut c, &ag_perm(&ag))

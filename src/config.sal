@@ -3,6 +3,9 @@
 # {
 #   "model": "soso-coder",
 #   "shell": "/bin/sh",
+#   "mode": "ask",              # read-only | ask | auto | full (full = sin restricciones)
+#   "sandbox": true,            # bash dentro de bwrap (Linux)
+#   "lsp": { "*.py": { "command": ["pylsp"] } },
 #   "models": {
 #     "soso-coder": { "host": "127.0.0.1", "port": 7422, "token_env": "SOSO_LLM_API_KEY",
 #                     "max_tokens": 4096, "vision": false, "context_chars": 60000 },
@@ -298,6 +301,23 @@ fn cfg_shell(c: &Cfg) -> String ! io, alloc
     if fsx_exists(&"/bin/sh") != 0
         return "/bin/sh"
     "/bin/sosh"
+
+# 1 si `"sandbox"` está activo (true, "bwrap" o "on"; "none"/false lo desactivan).
+fn cfg_sandbox(c: &Cfg) -> Int ! alloc
+    d = cfg_doc(c)
+    n = json_get(&d, json_root(&d), &"sandbox")
+    if n < 0
+        return 0
+    if json_is_string(&d, n) == 0
+        return json_bool(&d, n)
+    v = sk_lower(&json_str(&d, n))
+    if str_eq(&v, "true") != 0
+        return 1
+    if str_eq(&v, "bwrap") != 0
+        return 1
+    if str_eq(&v, "on") != 0
+        return 1
+    0
 
 # 1 si el modelo responde en streaming (SSE): emite eventos text_delta mientras genera.
 fn cfg_stream(c: &Cfg, model: &String) -> Int ! alloc

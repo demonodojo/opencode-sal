@@ -44,7 +44,7 @@ fn main() -> Int ! io, alloc
     f = f + ck_int(tui_pick_of(&"2"), 0, 30)
     # Autocompletado con Tab: comando único, prefijo común y sin candidatos.
     f = f + ck_str(&tui_complete_token(&"/he"), &"/help", 34)
-    f = f + ck_str(&tui_complete_token(&"/mod"), &"/model", 35)
+    f = f + ck_str(&tui_complete_token(&"/mod"), &"/mode", 35)
     f = f + ck_str(&tui_complete_token(&"hola"), &"", 36)
     ed = tui_complete(&"texto /he", 9)
     f = f + ck_str(&ed.text, &"texto /help", 37)

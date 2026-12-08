@@ -16,6 +16,37 @@ fn bash_max_timeout() -> Int
 fn bash_max_output() -> Int
     30000
 
+# Comillas de shell: 'texto' con las comillas simples internas escapadas.
+fn bash_quote(s: &String) -> String ! alloc
+    "'" + sk_join(&sk_split_char(s, 39), &"'\\''") + "'"
+
+# Ruta de bwrap ("" si no está instalado).
+fn bash_bwrap() -> String ! io, alloc
+    known = sk_split_char(&"/usr/bin/bwrap,/bin/bwrap,/usr/local/bin/bwrap", 44)
+    i = 0
+    while i < sk_sl_len(&known)
+        p = sk_sl_get(&known, i)
+        if fsx_exists(&p) != 0
+            return p.dup()
+        i = i + 1
+    r = proc_sh(&"/bin/sh", &"command -v bwrap", &cwd_path(), 5000, 1024)
+    if proc_exit(&r) == 0
+        p = sk_trim(proc_output(&r))
+        if str_len(&p) > 0
+            return p.dup()
+    ""
+
+# Envuelve `cmd` en bwrap: raíz de solo lectura, cwd escribible, /tmp aislado, sin red propia
+# (la red se comparte). Devuelve "" si no hay bwrap.
+fn bash_sandbox(shell: &String, cmd: &String, dir: &String) -> String ! io, alloc
+    bw = bash_bwrap()
+    if str_len(&bw) == 0
+        return ""
+    d = dir.dup()
+    if str_len(&d) == 0
+        d = cwd_path()
+    bash_quote(&bw) + " --die-with-parent --unshare-pid --unshare-ipc --unshare-uts --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --bind " + bash_quote(&d) + " " + bash_quote(&d) + " --chdir " + bash_quote(&d) + " " + bash_quote(shell) + " -c " + bash_quote(cmd)
+
 fn tool_bash(c: &Ctx, d: &JsonDoc, a: Int) -> ToolResult ! io, alloc
     args = ToolArgs(d, a)
     cmd = args.string(&"command,cmd,script", "")
@@ -35,7 +66,13 @@ fn tool_bash(c: &Ctx, d: &JsonDoc, a: Int) -> ToolResult ! io, alloc
     shell = ctx_shell(c)
     if str_len(shell) == 0
         shell = "/bin/sh"
-    r = proc_sh(&shell, &cmd, &wd, timeout, bash_max_output())
+    script = cmd.dup()
+    if ctx_sandbox(c) != 0
+        boxed = bash_sandbox(&shell, &cmd, &wd)
+        if str_len(&boxed) == 0
+            return tr_err(&"sandbox requested but bwrap is not installed (install bubblewrap or disable \"sandbox\")")
+        script = boxed
+    r = proc_sh(&shell, &script, &wd, timeout, bash_max_output())
     # ProcResult es dueño de su texto y se libera al salir: copiar antes de devolver.
     code = proc_exit(&r)
     timed_out = proc_timed_out(&r)

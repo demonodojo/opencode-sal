@@ -219,6 +219,71 @@ fn perm_bash_secret(cmd: &String) -> Int ! alloc
         i = i + 1
     0
 
+# Modo canónico ("read-only", "ask", "auto" o "full"), o "" si no es válido.
+# Se aceptan también "readonly", "read_only", "full-access" y variantes con guion bajo.
+fn perm_mode_norm(word: &String) -> String ! alloc
+    w = sk_lower(&sk_trim(&word))
+    w = sk_replace_all(&w, &"_", &"-")
+    if str_eq(w, "read-only") != 0
+        return "read-only"
+    if str_eq(w, "readonly") != 0
+        return "read-only"
+    if str_eq(w, "ask") != 0
+        return "ask"
+    if str_eq(w, "auto") != 0
+        return "auto"
+    if str_eq(w, "full") != 0
+        return "full"
+    if str_eq(w, "full-access") != 0
+        return "full"
+    if str_eq(w, "fullaccess") != 0
+        return "full"
+    ""
+
+fn perm_mode_valid(word: &String) -> Int ! alloc
+    if str_len(&perm_mode_norm(&word)) > 0
+        1
+    else
+        0
+
+fn perm_mode_names() -> String
+    "read-only, ask, auto, full"
+
+# 1 si en modo read-only hay que denegar esta categoría.
+fn perm_readonly_denies(kind: &String, subject: &String) -> Int ! alloc
+    if str_eq(kind, "edit") != 0
+        return 1
+    if str_eq(kind, "bash") != 0
+        if perm_bash_readonly(&subject) == 0
+            return 1
+        return 0
+    if str_eq(kind, "mcp") != 0
+        return 1
+    0
+
+# Modo guardado en la sesión ("" si no hay).
+fn perm_mode_file(c: &Ctx) -> String ! io, alloc
+    session_file(&ctx_session(c), &"mode.txt")
+
+fn perm_mode_load(c: &Ctx) -> String ! io, alloc
+    perm_mode_norm(&fsx_read_text(&perm_mode_file(c)))
+
+fn perm_mode_save(c: &Ctx, mode: &String) -> Int ! io, alloc
+    fsx_write(&perm_mode_file(c), &(mode + char_to_str(10)))
+
+# Modo efectivo: --mode > fichero de la sesión > "mode" de la configuración > ask.
+fn perm_mode_for(c: &Ctx, flag: &String) -> String ! io, alloc
+    m = perm_mode_norm(&flag)
+    if str_len(&m) > 0
+        return m
+    m = perm_mode_load(c)
+    if str_len(&m) > 0
+        return m
+    m = perm_mode_norm(&cfg_top_str(ctx_cfg(c), &"mode"))
+    if str_len(&m) > 0
+        return m
+    "ask"
+
 fn perm_default(kind: &String, subject: &String) -> Int ! alloc
     if str_eq(kind, "read") != 0
         if secret_file_name(&path_basename(&subject)) != 0
@@ -235,6 +300,13 @@ fn perm_default(kind: &String, subject: &String) -> Int ! alloc
 
 # Decisión para (kind, subject): reglas del agente, luego las de la configuración, luego las por defecto.
 fn perm_decide(c: &Ctx, kind: &String, subject: &String) -> Int ! alloc
+    mode = ctx_mode(c)
+    # full: sin preguntas y sin restricciones (incluye secretos y reglas deny).
+    if str_eq(&mode, "full") != 0
+        return 0
+    if str_eq(&mode, "read-only") != 0
+        if perm_readonly_denies(&kind, &subject) != 0
+            return 2
     ap = ctx_agent_perm(c)
     if str_len(ap) > 0
         ad = json_parse(&ap)
@@ -245,8 +317,15 @@ fn perm_decide(c: &Ctx, kind: &String, subject: &String) -> Int ! alloc
     cfg = ctx_cfg(c)
     r2 = perm_rule(&cfg_doc(&cfg), cfg_top(&cfg, &"permission"), &kind, &subject)
     if r2 >= 0
+        if str_eq(&mode, "auto") != 0
+            if r2 == 1
+                return 0
         return r2
-    perm_default(&kind, &subject)
+    d = perm_default(&kind, &subject)
+    if str_eq(&mode, "auto") != 0
+        if d == 1
+            return 0
+    d
 
 # ---------------------------------------------------------------- permisos recordados ("always")
 
@@ -394,6 +473,9 @@ fn perm_gate(c: &mut Ctx, kind: &String, subject: &String, input_json: &String) 
         return ""
     title = kind + ": " + subject
     if dec == 2
+        if str_eq(&ctx_mode(c), "read-only") != 0
+            if perm_readonly_denies(&kind, &subject) != 0
+                return "Permission denied: the session is in read-only mode, so it cannot modify files or run commands that write. Use a read-only command, or switch mode with /mode ask."
         hit = 0
         if str_eq(kind, "read") != 0
             if secret_file_name(&path_basename(&subject)) != 0

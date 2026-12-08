@@ -15,6 +15,7 @@ import "src/gitflow.sal"
 import "src/init.sal"
 import "src/memory.sal"
 import "src/osc.sal"
+import "src/perm.sal"
 import "src/session.sal"
 import "src/skills.sal"
 import "src/util.sal"
@@ -142,6 +143,8 @@ fn tui_commands() -> List[String] ! io, alloc
     _n = out.push("/comandos".dup())
     _o = out.push("/diff".dup())
     _p = out.push("/review".dup())
+    _q = out.push("/mode".dup())
+    _r = out.push("/editor".dup())
     cs = commands_scan()
     ci = 0
     while ci < cs.len()
@@ -434,6 +437,35 @@ fn tui_tty_off(raw: Int) -> Int ! io, alloc
         0
     else
         tui_sh(&"stty icanon isig echo")
+
+# Editor externo de `/editor`: $VISUAL, $EDITOR o `vi`.
+fn tui_editor_cmd() -> String ! io, alloc
+    v = sk_trim(&getenv(&"VISUAL"))
+    if str_len(&v) > 0
+        return v
+    e = sk_trim(&getenv(&"EDITOR"))
+    if str_len(&e) > 0
+        return e
+    "vi"
+
+# Abre el editor con `draft` y devuelve el texto escrito ("" si no se pudo abrir).
+# Se sale del modo carácter para que el editor tenga el terminal normal.
+fn tui_editor_open(sid: &String, draft: &String, raw: Int) -> String ! io, alloc
+    path = session_file(sid, &"editor.txt")
+    cmd = tui_editor_cmd() + " " + session_sh_quote(&path)
+    _w = fsx_write(&path, &(draft + char_to_str(10)))
+    _m = tui_mouse_off()
+    _c = Fd.new(1).write_str(&tui_esc(&"[?25h"))
+    _off = tui_tty_off(raw)
+    pid = spawn_io_4(&"/bin/sh", &"-c", &cmd, &"", 0, 1, 2, 0 - 1)
+    code = 0 - 1
+    if pid >= 0
+        code = Wait.from_raw(wait_pid(pid)).exit_code()
+    _on = tui_tty_on()
+    _cc = Fd.new(1).write_str(&(tui_esc(&"[2J") + tui_esc(&"[H")))
+    if code != 0
+        return ""
+    sk_trim(&fsx_read_text_max(&path, 200000))
 
 # Logo: "super" tenue + "coder" en negrita, en el mismo tipo de bloque que el resto.
 fn tui_logo_row(left: &String, right: &String, indent: Int) -> Int ! io, alloc
@@ -861,7 +893,7 @@ fn tui_diff_text() -> String ! io, alloc
 # Ayuda que se añade al historial con /help.
 fn tui_help_text() -> String ! alloc
     sep = char_to_str(10)
-    "· atajos de la línea:" + sep + "·   Intro envía · ←→ mueven el cursor · Inicio/Fin (Ctrl-A/Ctrl-E)" + sep + "·   en las preguntas, un clic elige la opción" + sep + "·   el texto del terminal se puede seleccionar fuera de las preguntas" + sep + "·   Supr borra · Ctrl-W la palabra anterior · Ctrl-U hasta el inicio · Ctrl-K hasta el final" + sep + "·   ↑↓ recorren los mensajes enviados · PgUp/PgDn desplazan el historial" + sep +         "·   Tab completa el comando que escribes (/he → /help)" + sep + "·   Ctrl-V pega una imagen · escribe su ruta y pulsa Intro para adjuntarla" + sep + "· comandos:" + sep + "·   /models lista los modelos · /model ID cambia de modelo · /skills lista los skills · /memory la memoria de usuario · /help esta ayuda · exit sale" + sep + "·   /compact resume el historial · /init crea AGENTS.md · /new empieza una sesión · /sessions cambia de sesión · /undo y /redo revierten o restauran un turno" + sep + "·   escribe /NOMBRE para invocar un skill de .agents/skills, .claude/skills…" + sep + "·   /comandos lista los comandos propios de .agents/commands, .claude/commands…; /NOMBRE [args] los ejecuta (Tab los completa)" + sep + "·   /diff muestra el estado y el diff de git · /review lo revisa con el agente plan"
+    "· atajos de la línea:" + sep + "·   Intro envía · ←→ mueven el cursor · Inicio/Fin (Ctrl-A/Ctrl-E)" + sep + "·   en las preguntas, un clic elige la opción" + sep + "·   el texto del terminal se puede seleccionar fuera de las preguntas" + sep + "·   Supr borra · Ctrl-W la palabra anterior · Ctrl-U hasta el inicio · Ctrl-K hasta el final" + sep + "·   ↑↓ recorren los mensajes enviados · PgUp/PgDn desplazan el historial" + sep +         "·   Tab completa el comando que escribes (/he → /help)" + sep + "·   Ctrl-V pega una imagen · escribe su ruta y pulsa Intro para adjuntarla" + sep + "· comandos:" + sep + "·   /models lista los modelos · /model ID cambia de modelo · /skills lista los skills · /memory la memoria de usuario · /help esta ayuda · exit sale" + sep + "·   /compact resume el historial · /init crea AGENTS.md · /new empieza una sesión · /sessions cambia de sesión · /undo y /redo revierten o restauran un turno" + sep + "·   escribe /NOMBRE para invocar un skill de .agents/skills, .claude/skills…" + sep + "·   /comandos lista los comandos propios de .agents/commands, .claude/commands…; /NOMBRE [args] los ejecuta (Tab los completa)" + sep + "·   /diff muestra el estado y el diff de git · /review lo revisa con el agente plan · /mode [read-only|ask|auto|full] cambia los permisos de la sesión" + sep + "·   /editor [texto] redacta el mensaje en $EDITOR y lo envía al cerrar"
 
 fn tui_wait_row(text: &String, width: Int) -> String ! alloc
     tui_split_row(&("  " + text), &(tui_dim() + "Ctrl-C cancela" + tui_reset()), width)
@@ -1773,7 +1805,19 @@ fn tui_ask_question(sid: &String, question: &String, options: &JsonDoc, node: In
     answer
 
 # Un turno: lanza `supercoder run` como proceso hijo y vuelca sus eventos en el registro.
-fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, images: &List[String], typed: &mut List[String], agent: &String) -> Int ! io, alloc
+fn tui_mode_load(sid: &String) -> String ! io, alloc
+    m = perm_mode_norm(&fsx_read_text(&session_file(sid, &"mode.txt")))
+    if str_len(&m) > 0
+        return m
+    m = perm_mode_norm(&cfg_top_str(&cfg_load(), &"mode"))
+    if str_len(&m) > 0
+        return m
+    "ask"
+
+fn tui_mode_set(sid: &String, mode: &String) -> Int ! io, alloc
+    fsx_write(&session_file(sid, &"mode.txt"), &(mode + char_to_str(10)))
+
+fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, images: &List[String], typed: &mut List[String], agent: &String, mode: &String) -> Int ! io, alloc
     args = sk_sl_new()
     _a1 = sk_sl_push(&mut args, "run")
     _a2 = sk_sl_push(&mut args, "--format")
@@ -1783,6 +1827,8 @@ fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, imag
     _a6 = sk_sl_push(&mut args, "--interactive")
     _am = sk_sl_push(&mut args, "--model")
     _av = sk_sl_push(&mut args, model.dup())
+    _amd = sk_sl_push(&mut args, "--mode")
+    _avd = sk_sl_push(&mut args, mode.dup())
     if str_len(agent) > 0
         _ag = sk_sl_push(&mut args, "--agent")
         _agv = sk_sl_push(&mut args, agent.dup())
@@ -2121,6 +2167,7 @@ fn tui_loop_go(sid_in: &String, turn: Int, model: String, rw: Int, armed: Int, v
     sid = sid_in.dup()
     current_turn = turn
     current_model = model
+    current_mode = tui_mode_load(&sid)
     current_armed = armed
     pending = typed.dup()
     running = 1
@@ -2165,6 +2212,25 @@ fn tui_loop_go(sid_in: &String, turn: Int, model: String, rw: Int, armed: Int, v
             current_armed = 0
             line = ""
             command_line = ""
+        # /editor: el texto se escribe en el editor externo y se envía al cerrarlo.
+        is_editor = 0
+        editor_draft = ""
+        if str_eq(&line, "/editor") != 0
+            is_editor = 1
+        elsif tui_starts(&line, &"/editor ") != 0
+            is_editor = 1
+            editor_draft = str_slice(&line, 8, str_len(&line))
+        if is_editor != 0
+            edited = tui_editor_open(&sid, &editor_draft, rw)
+            if str_len(&edited) == 0
+                _ed = ev_tui_log_add(&sid, &"· el editor no devolvió texto")
+                _edd = tui_draw_session(&sid, &current_model)
+                current_armed = 0
+                line = ""
+            else
+                turn_prompt = edited
+                line = turn_prompt.dup()
+            command_line = ""
         if images.len() > 0
             command_line = ""
         if tui_is_eof(&line) != 0
@@ -2206,6 +2272,23 @@ fn tui_loop_go(sid_in: &String, turn: Int, model: String, rw: Int, armed: Int, v
             _df = ev_tui_log_add(&sid, &tui_diff_text())
             _d = tui_draw_session(&sid, &current_model)
             current_armed = 0
+        elsif str_eq(command_line, "/mode") != 0
+            _md = ev_tui_log_add(&sid, &("· modo: " + current_mode + " (read-only, ask, auto, full)"))
+            _d = tui_draw_session(&sid, &current_model)
+            current_armed = 0
+        elsif tui_starts(&command_line, &"/mode ") != 0
+            want = perm_mode_norm(&str_slice(&command_line, 6, str_len(&command_line)))
+            if str_len(&want) == 0
+                _mb = ev_tui_log_add(&sid, &"· modo desconocido; usa read-only, ask, auto o full")
+            else
+                current_mode = want
+                _ms = tui_mode_set(&sid, &current_mode)
+                hint = ""
+                if str_eq(&current_mode, "full") != 0
+                    hint = " (sin preguntas, con acceso a secretos y sin sandbox)"
+                _ma = ev_tui_log_add(&sid, &("· modo: " + current_mode + hint))
+            _d = tui_draw_session(&sid, &current_model)
+            current_armed = 0
         elsif str_eq(command_line, "/memory") != 0
             _mm = ev_tui_log_add(&sid, &tui_memory_text())
             _d = tui_draw_session(&sid, &current_model)
@@ -2232,6 +2315,7 @@ fn tui_loop_go(sid_in: &String, turn: Int, model: String, rw: Int, armed: Int, v
             _last = fsx_write(&tui_last_sid_path(), &sid)
             _z = ev_tui_log_reset(&sid)
             current_turn = 0
+            current_mode = tui_mode_load(&sid)
             current_armed = 0
             _d = tui_draw_home(&current_model)
         elsif str_eq(command_line, "/sessions") != 0
@@ -2252,6 +2336,7 @@ fn tui_loop_go(sid_in: &String, turn: Int, model: String, rw: Int, armed: Int, v
                 if str_len(&hist2) > 0
                     _h2 = ev_tui_log_add(&sid, &hist2)
                 current_turn = session_turns(&sid)
+                current_mode = tui_mode_load(&sid)
                 _ok2 = ev_tui_log_add(&sid, &("· sesión " + sid.dup()))
             current_armed = 0
             _d = tui_draw_session(&sid, &current_model)
@@ -2283,7 +2368,7 @@ fn tui_loop_go(sid_in: &String, turn: Int, model: String, rw: Int, armed: Int, v
             if current_turn > 0
                 cont = 1
             buffered = List.new[String]()
-            st = tui_turn(&sid, turn_prompt, cont, &turn_model, rw, &images, &mut buffered, &turn_agent)
+            st = tui_turn(&sid, turn_prompt, cont, &turn_model, rw, &images, &mut buffered, &turn_agent, &current_mode)
             _clean = clipboard_cleanup(&mut images)
             current_turn = current_turn + 1
             if st != 0

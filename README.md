@@ -26,7 +26,7 @@ soso-pkg instalar supercoder-sal
 
 ## Comandos
 
-- `supercoder` — TUI (logo, sesión y compositor, como OpenCode); `exit`/`quit`/EOF para salir; el primer Ctrl-C cancela el turno en marcha (o pide confirmación si la TUI está parada) y el segundo sale. Ctrl-V pega una imagen del portapapeles (se ve como `[Image]` y el retroceso quita la última); sin portapapeles gráfico (soso), escribe o pega la ruta de la imagen y pulsa Intro, o menciónala con `@ruta` en el mensaje. Las flechas ↑/↓ recorren los mensajes ya enviados y PgUp/PgDn el historial de la pantalla. El compositor muestra una ayuda cuando está vacío; Ctrl-U borra la línea y Ctrl-W la palabra anterior. Lo que escribes mientras el agente trabaja se ve en el compositor (las flechas no se cuelan como texto) y pasa al siguiente mensaje. Cada turno corre en un proceso `supercoder run` aparte y los permisos se preguntan en línea (`[s]i / [a]siempre / [N]o`). La TUI reanuda al arrancar la última sesión (o la de `--session ID`); `/new` empieza otra, `/sessions` las lista y `/sessions N` cambia, `/undo` y `/redo` revierten o restauran el último turno, `/compact` e `/init` resumen el historial y crean `AGENTS.md`, `/comandos` lista los comandos propios y `/NOMBRE [args]` ejecuta uno, `/diff` muestra el diff de git y `/review` lo revisa con el agente plan. La barra superior muestra los tokens acumulados y el porcentaje de contexto usado.
+- `supercoder` — TUI (logo, sesión y compositor, como OpenCode); `exit`/`quit`/EOF para salir; el primer Ctrl-C cancela el turno en marcha (o pide confirmación si la TUI está parada) y el segundo sale. Ctrl-V pega una imagen del portapapeles (se ve como `[Image]` y el retroceso quita la última); sin portapapeles gráfico (soso), escribe o pega la ruta de la imagen y pulsa Intro, o menciónala con `@ruta` en el mensaje. Las flechas ↑/↓ recorren los mensajes ya enviados y PgUp/PgDn el historial de la pantalla. El compositor muestra una ayuda cuando está vacío; Ctrl-U borra la línea y Ctrl-W la palabra anterior. Lo que escribes mientras el agente trabaja se ve en el compositor (las flechas no se cuelan como texto) y pasa al siguiente mensaje. Cada turno corre en un proceso `supercoder run` aparte y los permisos se preguntan en línea (`[s]i / [a]siempre / [N]o`). La TUI reanuda al arrancar la última sesión (o la de `--session ID`); `/new` empieza otra, `/sessions` las lista y `/sessions N` cambia, `/undo` y `/redo` revierten o restauran el último turno, `/compact` e `/init` resumen el historial y crean `AGENTS.md`, `/comandos` lista los comandos propios y `/NOMBRE [args]` ejecuta uno, `/diff` muestra el diff de git, `/review` lo revisa con el agente plan y `/editor [texto]` redacta el mensaje en `$EDITOR` (o `$VISUAL`) y lo envía al cerrar. La barra superior muestra los tokens acumulados y el porcentaje de contexto usado.
 - `supercoder --version` (0.5.0)
 - `supercoder run [opciones] <prompt>` — agente de código con herramientas, historial real, permisos, subagentes e imágenes (ver abajo)
 - `supercoder session list | export ID [--out RUTA] | import RUTA [--session ID] | delete ID` — sesiones guardadas, exportación a Markdown e importación
@@ -53,11 +53,13 @@ soso-pkg instalar supercoder-sal
 | `--agent NOMBRE` | Agente (`build`, `plan`, `general`, `explore` o uno propio) |
 | `--interactive` | Pregunta los permisos `ask` al cliente (evento `permission_request`, respuesta por stdin) |
 | `--yes` | Aprueba sin preguntar los permisos `ask` |
+| `--mode MODO` | `read-only`, `ask`, `auto` o `full` (también `full-access`); se guarda en la sesión |
+| `--sandbox` | Ejecuta `bash` dentro de `bwrap` (raíz de solo lectura, cwd escribible) |
 | `--osc7501` | Con `--format json`, emite los informes OSC 7501 por stderr (lo usa la TUI) |
 | `--file RUTA` | Adjunta un fichero o una imagen (repetible); también `@ruta` en el prompt |
 | `--` | Lo que sigue es el prompt |
 
-El historial completo se guarda en `$SUPERCODER_HOME/sessions/<id>/messages.json` (por defecto `~/.local/share/supercoder`, `/var/supercoder` en soso), junto con las tareas (`todos.json`), los permisos concedidos con «siempre» (`grants.txt`) y las imágenes previas y posteriores de cada turno en `undo/` (hasta 4 MB por fichero) para `undo`/`redo`.
+El historial completo se guarda en `$SUPERCODER_HOME/sessions/<id>/messages.json` (por defecto `~/.local/share/supercoder`, `/var/supercoder` en soso), junto con las tareas (`todos.json`), el modo de permisos (`mode.txt`), los permisos concedidos con «siempre» (`grants.txt`) y las imágenes previas y posteriores de cada turno en `undo/` (hasta 4 MB por fichero) para `undo`/`redo`.
 
 ### Herramientas
 
@@ -122,6 +124,16 @@ Un fichero `NOMBRE.md` en `.agents/commands`, `.supercoder/commands`, `.opencode
 
 Tras `write`, `edit` o `multiedit` se ejecuta el primer comando que casa (con `{file}` sustituido por la ruta absoluta). Solo se devuelven al modelo las líneas que mencionan ese fichero, o un extracto corto si el comando falla sin nombrarlo; el resultado se corta a 2 KB y un fallo no deshace la edición. Se ejecuta después del formateador y antes del hook `edit.after`.
 
+### Diagnósticos LSP
+
+`"lsp"` asocia un glob con un servidor LSP que hable JSON-RPC por stdio con `Content-Length`:
+
+```json
+{ "lsp": { "*.py": { "command": ["pylsp"] }, "*.ts": { "command": ["typescript-language-server", "--stdio"] } } }
+```
+
+Tras editar se arranca el primer servidor que casa, se abre el documento y se esperan sus `publishDiagnostics` (5 s como mucho); el servidor se cierra después. Los diagnósticos del fichero se añaden al resultado, cortados a 2 KB. Si el servidor no está instalado o no responde, la edición sigue igual. Se ejecuta después de `diagnostics`.
+
 ### Web
 
 `webfetch` descarga una URL http/https con `curl` y la convierte a texto (quita scripts, estilos y etiquetas, decodifica entidades). Las respuestas se cachean 10 minutos en `$SUPERCODER_HOME/webcache`. `websearch` consulta el proveedor configurado:
@@ -153,6 +165,19 @@ El modelo las gestiona con la herramienta `memory`: `add` guarda una nota (no du
 ```
 
 Valores `allow`, `ask`, `deny`; en un objeto de patrones gana la última regla que casa. Por defecto: leer y editar `allow`, `bash` solo `allow` para comandos de lectura (`ls`, `git status`…), rutas fuera del directorio de trabajo `ask`. Sin cliente (`--interactive`) ni `--yes`, un `ask` se rechaza con un mensaje para el modelo. Los ficheros que parecen contener secretos (`.env` y `.env.*` salvo `.example`/`.sample`/`.template`, `id_rsa`, `*.pem`, `*.p12`, `*.pfx`, `.netrc`, `.git-credentials`, `.npmrc`, `.pypirc`) están **denegados** a `read`, a `grep` y a los comandos que los imprimen (`cat`, `grep`, `cp`…), también con `--yes`; se permiten explícitamente con `permission` o `permission.bash`.
+
+### Modos de sesión y sandbox
+
+Cada sesión tiene un modo (`--mode`, `/mode` en la TUI o `"mode"` en la configuración) que se guarda en `sessions/<id>/mode.txt`:
+
+| Modo | Efecto |
+|------|--------|
+| `read-only` | Deniega editar, escribir, los comandos `bash` que no son de lectura y las herramientas MCP |
+| `ask` | Comportamiento por defecto: pregunta los permisos `ask` |
+| `auto` | Ejecuta sin preguntar salvo reglas `deny` y la protección de secretos |
+| `full` (o `full-access`) | Sin preguntas ni restricciones: permite secretos y rutas denegadas, y desactiva el sandbox. Úsalo solo en entornos de confianza |
+
+Con `"sandbox": true` (o `--sandbox`) los comandos de `bash` se ejecutan dentro de [bubblewrap](https://github.com/containers/bubblewrap): raíz de solo lectura, el directorio de trabajo escribible, `/tmp` aislado y sin PID/IPC/UTS compartidos; la red sigue disponible. En modo `full` el sandbox se desactiva. Si `bwrap` no está instalado, el comando falla con un mensaje claro en vez de ejecutarse sin confinar.
 
 ### Agentes y subagentes
 

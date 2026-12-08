@@ -1,0 +1,305 @@
+# Cliente LSP mínimo para diagnósticos tras editar. Configuración en `"lsp"`:
+#
+#   "lsp": {
+#     "*.py":  { "command": ["pylsp"] },
+#     "*.ts":  { "command": ["typescript-language-server", "--stdio"] },
+#     "*.rs":  { "command": ["rust-analyzer"] }
+#   }
+#
+# Tras `write`, `edit` o `multiedit` se arranca el primer servidor cuyo glob casa con el fichero,
+# se abre el documento y se esperan sus `publishDiagnostics` (unos segundos como mucho). El
+# servidor se cierra al terminar; si no responde, la edición no se ve afectada. Se informa de
+# todos los diagnósticos del fichero, cortados a 2 KB.
+
+import "io/io.sal"
+import "salkit/json.sal"
+import "salkit/strbuf.sal"
+import "salkit/fsx.sal"
+import "src/agent/child.sal"
+import "src/agent/ctx.sal"
+import "src/config.sal"
+import "src/format.sal"
+import "src/util.sal"
+
+fn lsp_crlf() -> String ! alloc
+    char_to_str(13) + char_to_str(10)
+
+# Nodo de `"lsp"` para `path` (el primer glob que casa), o -1.
+fn lsp_cfg_node(d: &JsonDoc, path: &String) -> Int ! alloc
+    f = json_get(d, json_root(d), &"lsp")
+    if f < 0
+        return 0 - 1
+    if json_is_object(d, f) == 0
+        return 0 - 1
+    base = path_basename(path)
+    k = json_first(d, f)
+    while k >= 0
+        key = json_key(d, k)
+        if fmt_wild(key, &base) != 0
+            return k
+        if fmt_wild(key, &path) != 0
+            return k
+        k = json_next(d, k)
+    return 0 - 1
+
+# Lista de argumentos de `"command"` (array o cadena suelta).
+fn lsp_command(d: &JsonDoc, node: Int) -> List[String] ! alloc
+    out = sk_sl_new()
+    c = json_get(d, node, &"command")
+    if c < 0
+        return out
+    if json_is_array(d, c) != 0
+        k = json_first(d, c)
+        while k >= 0
+            x = sk_sl_push(&mut out, json_str(d, k).dup())
+            k = json_next(d, k)
+    elsif json_is_string(d, c) != 0
+        x = sk_sl_push(&mut out, json_str(d, c).dup())
+    out
+
+# URI file:// del fichero (escapa espacios y almohadillas).
+fn lsp_uri(path: &String) -> String ! alloc
+    u = sk_replace_all(path, &" ", &"%20")
+    u = sk_replace_all(&u, &"#", &"%23")
+    "file://" + u
+
+fn lsp_language(path: &String) -> String ! alloc
+    p = sk_lower(path)
+    if sk_ends_with(&p, &".tsx") != 0
+        return "typescriptreact"
+    if sk_ends_with(&p, &".ts") != 0
+        return "typescript"
+    if sk_ends_with(&p, &".jsx") != 0
+        return "javascriptreact"
+    if sk_ends_with(&p, &".js") != 0
+        return "javascript"
+    if sk_ends_with(&p, &".py") != 0
+        return "python"
+    if sk_ends_with(&p, &".rs") != 0
+        return "rust"
+    if sk_ends_with(&p, &".go") != 0
+        return "go"
+    if sk_ends_with(&p, &".sal") != 0
+        return "sal"
+    if sk_ends_with(&p, &".c") != 0
+        return "c"
+    if sk_ends_with(&p, &".h") != 0
+        return "c"
+    if sk_ends_with(&p, &".cpp") != 0
+        return "cpp"
+    if sk_ends_with(&p, &".cc") != 0
+        return "cpp"
+    if sk_ends_with(&p, &".java") != 0
+        return "java"
+    if sk_ends_with(&p, &".rb") != 0
+        return "ruby"
+    if sk_ends_with(&p, &".php") != 0
+        return "php"
+    if sk_ends_with(&p, &".cs") != 0
+        return "csharp"
+    if sk_ends_with(&p, &".lua") != 0
+        return "lua"
+    if sk_ends_with(&p, &".sh") != 0
+        return "shellscript"
+    if sk_ends_with(&p, &".json") != 0
+        return "json"
+    if sk_ends_with(&p, &".md") != 0
+        return "markdown"
+    if sk_ends_with(&p, &".html") != 0
+        return "html"
+    if sk_ends_with(&p, &".css") != 0
+        return "css"
+    "plaintext"
+
+# ---------------------------------------------------------------- JSON-RPC con Content-Length
+
+fn lsp_send(h: Int, body: &String) -> Int ! io, alloc
+    msg = "Content-Length: " + int_to_str(str_len(body)) + lsp_crlf() + lsp_crlf() + body
+    Fd.new(vec_get(h, 2)).write_str(&msg)
+
+fn lsp_req(id: Int, method: &String, params: &String) -> String ! alloc
+    jb_obj(&(jb_kv(&"jsonrpc", &json_quote(&"2.0")) + "," + jb_kv(&"id", &int_to_str(id)) + "," + jb_kv(&"method", &json_quote(&method)) + "," + jb_kv(&"params", &params)))
+
+fn lsp_notif(method: &String, params: &String) -> String ! alloc
+    jb_obj(&(jb_kv(&"jsonrpc", &json_quote(&"2.0")) + "," + jb_kv(&"method", &json_quote(&method)) + "," + jb_kv(&"params", &params)))
+
+# Siguiente mensaje del servidor; "" si no llega a tiempo o el proceso cierra el pipe.
+fn lsp_read_msg(h: Int, timeout_ms: Int) -> String ! io, alloc
+    fd = vec_get(h, 1)
+    one = Bytes.new(1)
+    head = ""
+    done = 0
+    waited = 0
+    while done == 0
+        if waited >= timeout_ms
+            return ""
+        n = Fd.new(fd).read_timeout(one.ptr(), 1, 100)
+        if n > 0
+            head = head + bytes_view(one, 0, 1).to_str()
+            if sk_ends_with(&head, &(lsp_crlf() + lsp_crlf())) != 0
+                done = 1
+            waited = 0
+        else
+            waited = waited + 100
+    length = 0
+    lines = sk_split_lines(&head)
+    i = 0
+    while i < sk_sl_len(&lines)
+        raw = sk_sl_get(&lines, i)
+        ln = sk_lower(&sk_trim(&sk_replace_all(&raw, &char_to_str(13), &"")))
+        if sk_starts_with(&ln, &"content-length:") != 0
+            length = sk_parse_int(&sk_trim(&str_slice(&ln, 15, str_len(&ln))))
+        i = i + 1
+    if length <= 0
+        return ""
+    body = ""
+    buf = Bytes.new(8192)
+    rem = length
+    stall = 0
+    while rem > 0
+        want = 8192
+        if rem < want
+            want = rem
+        k = Fd.new(fd).read_timeout(buf.ptr(), want, 200)
+        if k > 0
+            body = body + bytes_view(buf, 0, k).to_str()
+            rem = rem - k
+            stall = 0
+        else
+            stall = stall + 200
+            if stall >= timeout_ms
+                return ""
+    body
+
+# Respuesta `null` a una petición del servidor.
+fn lsp_reply_null(h: Int, d: &JsonDoc, idn: Int) -> Int ! io, alloc
+    body = jb_obj(&(jb_kv(&"jsonrpc", &json_quote(&"2.0")) + "," + jb_kv(&"id", &int_to_str(json_int(d, idn))) + "," + jb_kv(&"result", &"null")))
+    lsp_send(h, &body)
+
+# Espera la respuesta con id `want`; atiende mientras tanto peticiones del servidor.
+fn lsp_wait_id(h: Int, want: Int, timeout_ms: Int) -> String ! io, alloc
+    elapsed = 0
+    while elapsed < timeout_ms
+        msg = lsp_read_msg(h, 1000)
+        if str_len(&msg) == 0
+            elapsed = elapsed + 1000
+        else
+            d = json_parse(&msg)
+            if json_ok(&d) != 0
+                r = json_root(&d)
+                meth = json_get_str(&d, r, &"method")
+                idn = json_get(&d, r, &"id")
+                if str_len(&meth) > 0
+                    if idn >= 0
+                        x = lsp_reply_null(h, &d, idn)
+                elsif idn >= 0
+                    if json_int(&d, idn) == want
+                        return msg.dup()
+            elapsed = 0
+    ""
+
+fn lsp_sev_label(n: Int) -> String
+    if n == 1
+        return "error"
+    if n == 2
+        return "warning"
+    if n == 3
+        return "info"
+    "hint"
+
+# Texto de los diagnósticos de `params` para `path` ("" si no hay ninguno).
+fn lsp_diag_text(d: &JsonDoc, params: Int, path: &String) -> String ! alloc
+    diags = json_get(d, params, &"diagnostics")
+    if diags < 0
+        return ""
+    if json_is_array(d, diags) == 0
+        return ""
+    out = ""
+    k = json_first(d, diags)
+    while k >= 0
+        sev = json_get_int(d, k, &"severity")
+        msg = json_get_str(d, k, &"message")
+        msg = sk_replace_all(&msg, &char_to_str(10), &" ")
+        line = 0
+        col = 0
+        rng = json_get(d, k, &"range")
+        if rng >= 0
+            start = json_get(d, rng, &"start")
+            if start >= 0
+                line = json_get_int(d, start, &"line")
+                col = json_get_int(d, start, &"character")
+        if str_len(&out) > 0
+            out = out + char_to_str(10)
+        out = out + path + ":" + int_to_str(line + 1) + ":" + int_to_str(col + 1) + ": " + lsp_sev_label(sev) + ": " + msg
+        if str_len(&out) > 2000
+            return out
+        k = json_next(d, k)
+    out
+
+# Espera `publishDiagnostics` del fichero `path`.
+fn lsp_wait_diag(h: Int, path: &String, timeout_ms: Int) -> String ! io, alloc
+    elapsed = 0
+    while elapsed < timeout_ms
+        msg = lsp_read_msg(h, 1000)
+        if str_len(&msg) == 0
+            elapsed = elapsed + 1000
+        else
+            d = json_parse(&msg)
+            if json_ok(&d) != 0
+                r = json_root(&d)
+                meth = json_get_str(&d, r, &"method")
+                if str_eq(&meth, "textDocument/publishDiagnostics") != 0
+                    params = json_get(&d, r, &"params")
+                    if params >= 0
+                        uri = json_get_str(&d, params, &"uri")
+                        if sk_contains(&uri, path) != 0
+                            return lsp_diag_text(&d, params, path)
+                elsif str_len(&meth) > 0
+                    idn = json_get(&d, r, &"id")
+                    if idn >= 0
+                        x = lsp_reply_null(h, &d, idn)
+            elapsed = 0
+    ""
+
+# Diagnósticos LSP del fichero (\"\" si no hay servidor configurado o no responde).
+fn lsp_apply(c: &Ctx, path: &String) -> String ! io, alloc
+    cfg = ctx_cfg(c)
+    d = cfg_doc(cfg)
+    node = lsp_cfg_node(&d, path)
+    if node < 0
+        return ""
+    cmds = lsp_command(&d, node)
+    if sk_sl_len(&cmds) == 0
+        return ""
+    bin = sk_sl_get(&cmds, 0).dup()
+    args = sk_sl_new()
+    i = 1
+    while i < sk_sl_len(&cmds)
+        x = sk_sl_push(&mut args, sk_sl_get(&cmds, i).dup())
+        i = i + 1
+    h = child_start(&bin, &args)
+    if h < 0
+        return ""
+    abs = path_abs(path)
+    init = jb_obj(&(jb_kv(&"processId", &"null") + "," + jb_kv(&"rootUri", &json_quote(&lsp_uri(&cwd_path()))) + "," + jb_kv(&"capabilities", &jb_obj(&"")) + "," + jb_kv(&"clientInfo", &jb_obj(&(jb_kv(&"name", &json_quote(&"supercoder")) + "," + jb_kv(&"version", &json_quote(&"0.5.0")))))))
+    x = lsp_send(h, &lsp_req(1, &"initialize", &init))
+    rep = lsp_wait_id(h, 1, 5000)
+    if str_len(&rep) == 0
+        x2 = child_kill(h)
+        x3 = child_finish(h)
+        return ""
+    x4 = lsp_send(h, &lsp_notif(&"initialized", &jb_obj(&"")))
+    text = fsx_read_text(&abs)
+    didopen = jb_obj(&(jb_kv(&"textDocument", &jb_obj(&(jb_kv(&"uri", &json_quote(&lsp_uri(&abs))) + "," + jb_kv(&"languageId", &json_quote(&lsp_language(&abs))) + "," + jb_kv(&"version", &"1") + "," + jb_kv(&"text", &json_quote(&text)))))))
+    x5 = lsp_send(h, &lsp_notif(&"textDocument/didOpen", &didopen))
+    out = lsp_wait_diag(h, &abs, 5000)
+    x6 = lsp_send(h, &lsp_req(2, &"shutdown", &jb_obj(&"")))
+    rep2 = lsp_wait_id(h, 2, 1000)
+    x7 = lsp_send(h, &lsp_notif(&"exit", &jb_obj(&"")))
+    x8 = child_kill(h)
+    x9 = child_finish(h)
+    if str_len(&out) == 0
+        return ""
+    if str_len(&out) > 2000
+        out = sk_truncate_middle(&out, 2000)
+    "LSP " + path_basename(&abs) + ":" + char_to_str(10) + out

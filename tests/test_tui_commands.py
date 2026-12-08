@@ -49,7 +49,17 @@ with tempfile.TemporaryDirectory(prefix="supercoder-cmd-test-") as temp:
     (tmp / "supercoder.json").write_text(
         json.dumps({"models": {"soso-coder": {"port": server.server_port}}})
     )
-    env = dict(os.environ, SUPERCODER_HOME=str(tmp / "home"), SOSO_LLM_API_KEY="test-key", TERM="xterm")
+    editor = tmp / "editor.sh"
+    editor.write_text("#!/bin/sh\nprintf 'mensaje desde el editor\\n' > \"$1\"\n")
+    editor.chmod(0o755)
+    env = dict(
+        os.environ,
+        SUPERCODER_HOME=str(tmp / "home"),
+        SOSO_LLM_API_KEY="test-key",
+        TERM="xterm",
+        VISUAL="",
+        EDITOR=str(editor),
+    )
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
     process = subprocess.Popen([sys.argv[1]], stdin=slave, stdout=slave, stderr=slave, cwd=tmp, env=env)
@@ -67,6 +77,17 @@ with tempfile.TemporaryDirectory(prefix="supercoder-cmd-test-") as temp:
         text = user["content"] if isinstance(user["content"], str) else json.dumps(user["content"])
         assert "Revisa src/x.sal y confirma." in text, text
         assert "SALIDA-DE-SHELL" in text, "no se ejecutó la línea !comando"
+        os.write(master, b"/mode full\n")
+        receive(master, b"modo: full")
+        os.write(master, b"/mode\n")
+        receive(master, b"modo: full")
+        os.write(master, b"/editor\n")
+        receive(master, b"mensaje desde el editor")
+        receive(master, b"respuesta terminada", timeout=15)
+        req2 = json.loads((tmp / "record/peticion-02.json").read_text())
+        user2 = [m for m in req2["messages"] if m["role"] == "user"][-1]
+        text2 = user2["content"] if isinstance(user2["content"], str) else json.dumps(user2["content"])
+        assert "mensaje desde el editor" in text2, text2
         os.write(master, b"exit\n")
         assert process.wait(timeout=10) == 0
     finally:

@@ -17,6 +17,8 @@ struct PermissionState
     allow: String
     grants: String
     agent_rules: String
+    mode: String
+    sandbox: Int
 
 struct Ctx
     cfg: Cfg
@@ -134,7 +136,7 @@ fn ctx_mcp_next(c: &mut Ctx) -> Int
     c.mcp_next_id
 
 fn ctx_new() -> Ctx ! alloc
-    Ctx(Cfg(""), d"", List.new[String](), d"", 0, 0, d"", TokenUsage(0, 0), 0, 0, d"", d"", d"", 0, 0, 0, 0, PermissionState(d"", d"", d""), d"", 0, d"", d"", 0, d"", d"", d"", 0)
+    Ctx(Cfg(""), d"", List.new[String](), d"", 0, 0, d"", TokenUsage(0, 0), 0, 0, d"", d"", d"", 0, 0, 0, 0, PermissionState(d"", d"", d"", d"", 0), d"", 0, d"", d"", 0, d"", d"", d"", 0)
 
 fn ctx_cfg(c: &Ctx) -> &Cfg
     &c.cfg
@@ -312,6 +314,22 @@ fn ctx_agent_perm(c: &Ctx) -> String ! alloc
 
 fn ctx_set_agent_perm(c: &mut Ctx, v: &String) -> Int ! alloc
     c.permissions.agent_rules = v.dup()
+    0
+
+# Modo de permisos de la sesión: read-only, ask, auto o full ("" = ask).
+fn ctx_mode(c: &Ctx) -> String ! alloc
+    c.permissions.mode.dup()
+
+fn ctx_set_mode(c: &mut Ctx, v: &String) -> Int ! alloc
+    c.permissions.mode = v.dup()
+    0
+
+# 1 si los comandos bash se ejecutan dentro de bwrap.
+fn ctx_sandbox(c: &Ctx) -> Int
+    c.permissions.sandbox
+
+fn ctx_set_sandbox(c: &mut Ctx, v: Int) -> Int
+    c.permissions.sandbox = v
     0
 
 # 1 si se emiten informes OSC 7501 también con --format json (--osc7501; lo usa la TUI).

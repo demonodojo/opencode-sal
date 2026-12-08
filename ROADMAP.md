@@ -32,11 +32,11 @@ Ya cubierto y no requiere trabajo:
 ### B. Paridad con los líderes
 
 - [x] **B1. MCP ausente.** Sin servidores stdio/HTTP, sin `mcp list/add`, sin permisos por servidor.
-- [ ] **B2. Diagnósticos.** Nada equivalente a LSP ni a errores de lint/tipos devueltos tras editar.
+- [x] **B2. Diagnósticos.** Sin LSP ni errores de lint/tipos tras editar. Hechos los diagnósticos por comando y el cliente LSP.
 - [x] **B3. `webfetch` / `websearch`.** Sin acceso a documentación ni búsqueda web.
-- [ ] **B4. Comandos propios.** Sin `.agents/commands/*.md` ni `/init`, `/compact`, `/new`, `/sessions`, `/diff`, `/review`, `/editor`. Hechos los comandos propios y `/init`, `/compact`, `/new`, `/sessions`, `/diff` y `/review`; falta `/editor`.
+- [x] **B4. Comandos propios.** `.agents/commands/*.md`, `/init`, `/compact`, `/new`, `/sessions`, `/diff`, `/review` y `/editor` (editor externo).
 - [x] **B5. Hooks.** Sin eventos de ciclo de vida (session start/stop, pre/post tool, pre-commit).
-- [ ] **B6. Sandbox.** Solo permisos por herramienta; `bash` corre con todos los permisos del usuario.
+- [x] **B6. Sandbox.** Permisos por herramienta y confinamiento opcional de `bash` con `bwrap`.
 - [x] **B7. Flujo git.** Sin `/diff`, `/review` ni commit generado.
 - [x] **B8. Formateo tras editar.** El fichero queda como lo escribió el modelo.
 
@@ -87,10 +87,10 @@ llama a una herramienta suya; hooks con exit 2; golden de comandos propios.
 ## Fase 3 — Calidad y alcance (2–3 semanas)
 
 - [x] **3.1 Diagnósticos por comando** (M). `diagnostics` por glob (`tsc --noEmit`, `ruff check`, `cargo check`…), solo ficheros tocados, máx. 2 KB, un reintento. → nuevo `src/diagnostics.sal`.
-- [ ] **3.2 Cliente LSP** (L, opcional tras 3.1). JSON-RPC con `publishDiagnostics`, servidores por lenguaje en config. → nuevo `src/lsp.sal`.
+- [x] **3.2 Cliente LSP** (L, opcional tras 3.1). JSON-RPC con `publishDiagnostics`, servidores por lenguaje en config. → nuevo `src/lsp.sal`.
 - [x] **3.3 `webfetch` y `websearch`** (M). HTTP → texto sin JS; búsqueda con proveedor configurable (SearXNG, Brave o Tavily), permisos propios y caché. → nuevo `src/tools/web.sal`.
 - [x] **3.4 Flujo git** (M). `/diff`, `/review` con el agente `plan` y `supercoder commit` con mensaje generado. → `src/tui.sal`, `src/main.sal`.
-- [ ] **3.5 Modos y sandbox** (L). `read-only | ask | auto` por sesión y confinamiento opcional (`bwrap` en Linux, guest en soso). → `src/perm.sal`, `src/tools/bash.sal`.
+- [x] **3.5 Modos y sandbox** (L). `read-only | ask | auto | full` por sesión y confinamiento opcional con `bwrap` en Linux. → `src/perm.sal`, `src/tools/bash.sal`.
 - [x] **3.6 Export/import/delete de sesión** (S). Markdown con herramientas plegadas. → `src/session.sal`, `src/main.sal`.
 
 Verificación: fixture con un error de tipos que el agente corrige en un turno; `webfetch`
@@ -112,7 +112,7 @@ contra servidor local; PTY de `/review`.
 
 - [x] **D1. MCP antes que LSP.** Recomendado: MCP primero y diagnósticos por comando (3.1) como atajo.
 - [ ] **D2. Proveedor de `websearch`.** SearXNG autoalojado, Brave/Tavily, o solo `webfetch` en la Fase 3.
-- [ ] **D3. Alcance del sandbox.** ¿`bwrap` en Linux y confinamiento del guest en soso, o algo multiplataforma desde el inicio?
+- [x] **D3. Alcance del sandbox.** `bwrap` en Linux desde el inicio; el confinamiento del guest en soso se pospone hasta tener una API equivalente.
 - [ ] **D4. Servidor/SDK.** Aplazado hasta que Fases 1–2 estén estables.
 
 ## Notas de implementación (Fase 1)
@@ -126,6 +126,7 @@ contra servidor local; PTY de `/review`.
 
 - MCP: los servidores stdio se lanzan al empezar cada turno (también en `supercoder tool`) y se cierran al terminar; las herramientas se llaman `servidor_herramienta` y se ofrecen con su `inputSchema`. `env` se aplica con `sh -c` + `exec` para que matar el servidor no deje huérfanos. HTTP soporta respuestas JSON y SSE, envía `Mcp-Session-Id` y las cabeceras de `headers`.
 - `supercoder mcp add` reescribe la configuración compacta (conserva el resto de claves) en `.supercoder/supercoder.json` si existe, o en `supercoder.json`.
+- `/editor [texto]` abre `$VISUAL`/`$EDITOR` (o `vi`) sobre `sessions/<id>/editor.txt` y envía el texto al cerrar; si el editor falla no se envía nada.
 - Los comandos propios se expanden antes de abrir el turno; `agent` y `model` del frontmatter se pasan a `supercoder run`. Los cambios de la expansión no se guardan en el historial de pantalla (se muestra la invocación).
 - Los hooks se ejecutan con `sh -c` y el JSON por stdin; `tool.before` con código 2 bloquea la llamada y devuelve su salida al modelo. `session.start` y `stop` solo informan con `ev_status`.
 - El formateador se aplica antes del hook `edit.after`, así que el hook ve el fichero ya formateado.
@@ -137,7 +138,10 @@ contra servidor local; PTY de `/review`.
 - Web: `webfetch` usa `curl` (TLS y compresión) y convierte HTML a texto; `websearch` habla con SearXNG, Brave o Tavily según `"websearch"`, oculta la herramienta si no hay proveedor y cachea en `$SUPERCODER_HOME/webcache` 10 minutos.
 - Git: `supercoder diff`, `supercoder commit` (mensaje generado y `git add -A`, sin push) y `/diff`/`/review` en la TUI (`/review` usa el agente `plan`).
 - Sesiones: `session export|import|delete`. El export es Markdown con herramientas plegadas y un bloque `<!--sc-json ... -->` que hace la importación exacta; sin él se leen las secciones `## Usuario`/`## Asistente`.
-- Pendiente de la fase: 3.2 (cliente LSP) y 3.5 (modos y sandbox).
+- LSP: `"lsp"` por glob con `"command"` (array). Tras editar se arranca el servidor, se envía `initialize`/`initialized`/`didOpen`, se esperan 5 s los `publishDiagnostics` del fichero y se cierra con `shutdown`/`exit`. Los mensajes usan `Content-Length` y se atienden las peticiones del servidor con `result: null`.
+- Modos: `read-only`, `ask`, `auto` y `full` (alias `full-access`). `--mode`, `"mode"` en la configuración y `/mode` en la TUI; el modo se guarda en `sessions/<id>/mode.txt`. `full` no pregunta, permite secretos y desactiva el sandbox; `auto` solo convierte los `ask` en `allow` (mantiene `deny` y secretos).
+- Sandbox: `"sandbox"` o `--sandbox` envuelve `bash` con `bwrap` (raíz de solo lectura, cwd escribible, `/tmp` aislado, red compartida). Si `bwrap` falta, la herramienta falla en vez de ejecutarse sin confinar.
+- Pruebas añadidas: `tests/test_lsp.py` con `tests/mock_lsp.py`, `tests/test_modes.py` (modos, secretos y sandbox) y `/mode` en `tests/test_tui_commands.py`.
 
 ## Orden recomendado
 

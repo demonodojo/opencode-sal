@@ -20,7 +20,7 @@ fn version_str() -> String
     "supercoder-sal 0.5.0"
 
 fn usage() -> String ! alloc
-    "uso: supercoder run [--format json] [--session ID] [--continue] [--max-turns N] [--model MODELO] [--agent NOMBRE] [--interactive] [--yes] [--osc7501] [--file RUTA]... PROMPT" + char_to_str(10) + "     supercoder session list | export ID [--out RUTA] | import RUTA [--session ID] | delete ID" + char_to_str(10) + "     supercoder agents" + char_to_str(10) + "     supercoder skills" + char_to_str(10) + "     supercoder memory [add TEXTO | search CONSULTA | remove CONSULTA]" + char_to_str(10) + "     supercoder compact [--session ID] [--model MODELO]" + char_to_str(10) + "     supercoder init" + char_to_str(10) + "     supercoder undo|redo [--session ID]" + char_to_str(10) + "     supercoder mcp list | add NOMBRE COMANDO [ARGS...] | add NOMBRE --url URL | remove NOMBRE" + char_to_str(10) + "     supercoder diff" + char_to_str(10) + "     supercoder commit [--model MODELO]" + char_to_str(10) + "     supercoder tool NOMBRE JSON [--yes]" + char_to_str(10) + "     supercoder --version"
+    "uso: supercoder run [--format json] [--session ID] [--continue] [--max-turns N] [--model MODELO] [--agent NOMBRE] [--mode read-only|ask|auto|full] [--sandbox] [--interactive] [--yes] [--osc7501] [--file RUTA]... PROMPT" + char_to_str(10) + "     supercoder session list | export ID [--out RUTA] | import RUTA [--session ID] | delete ID" + char_to_str(10) + "     supercoder agents" + char_to_str(10) + "     supercoder skills" + char_to_str(10) + "     supercoder memory [add TEXTO | search CONSULTA | remove CONSULTA]" + char_to_str(10) + "     supercoder compact [--session ID] [--model MODELO]" + char_to_str(10) + "     supercoder init" + char_to_str(10) + "     supercoder undo|redo [--session ID]" + char_to_str(10) + "     supercoder mcp list | add NOMBRE COMANDO [ARGS...] | add NOMBRE --url URL | remove NOMBRE" + char_to_str(10) + "     supercoder diff" + char_to_str(10) + "     supercoder commit [--model MODELO]" + char_to_str(10) +     "     supercoder tool NOMBRE JSON [--mode MODO] [--sandbox] [--yes]" + char_to_str(10) + "     supercoder --version"
 
 # 1 si `a` es una opción que lleva valor.
 fn flag_takes_value(a: &String) -> Int
@@ -39,6 +39,8 @@ fn flag_takes_value(a: &String) -> Int
     if str_eq(a, "--depth") != 0
         return 1
     if str_eq(a, "--file") != 0
+        return 1
+    if str_eq(a, "--mode") != 0
         return 1
     0
 
@@ -105,7 +107,7 @@ fn cmd_run() -> Int ! io, alloc
     max_turns = sk_parse_int(&opt_value(n, &"--max-turns", &"--max-turns", &"60"))
     if max_turns < 1
         max_turns = 60
-    opts = RunOptions(prompt, out_mode, max_turns, opt_value(n, &"--session", &"--session", &"default"), opt_flag(n, &"--continue"), opt_value(n, &"--model", &"-m", &""), opt_value(n, &"--agent", &"--agent", &"build"), opt_flag(n, &"--interactive"), opt_flag(n, &"--yes"), sk_parse_int(&opt_value(n, &"--depth", &"--depth", &"0")), opt_values(n, &"--file"), opt_flag(n, &"--osc7501"))
+    opts = RunOptions(prompt, out_mode, max_turns, opt_value(n, &"--session", &"--session", &"default"), opt_flag(n, &"--continue"), opt_value(n, &"--model", &"-m", &""), opt_value(n, &"--agent", &"--agent", &"build"), opt_flag(n, &"--interactive"), opt_flag(n, &"--yes"), sk_parse_int(&opt_value(n, &"--depth", &"--depth", &"0")), opt_values(n, &"--file"), opt_flag(n, &"--osc7501"), opt_value(n, &"--mode", &"--mode", &""), opt_flag(n, &"--sandbox"))
     opts.run()
 
 fn cmd_skills() -> Int ! io, alloc
@@ -278,11 +280,11 @@ fn cmd_mcp() -> Int ! io, alloc
 
 fn cmd_tool() -> Int ! io, alloc
     if argc() < 4
-        w = Fd.new(2).write_str(&("uso: supercoder tool NOMBRE JSON [--yes]" + char_to_str(10)))
+        w = Fd.new(2).write_str(&("uso: supercoder tool NOMBRE JSON [--mode read-only|ask|auto|full] [--sandbox] [--yes]" + char_to_str(10)))
         return 2
     tname = argv(2)
     targs = argv(3)
-    run_tool(&tname, &targs, opt_flag(argc(), &"--yes"))
+    run_tool(&tname, &targs, opt_flag(argc(), &"--yes"), &opt_value(argc(), &"--mode", &"--mode", &""), opt_flag(argc(), &"--sandbox"))
 
 fn cmd_session() -> Int ! io, alloc
     if argc() >= 3
