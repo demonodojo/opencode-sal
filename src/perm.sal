@@ -21,6 +21,7 @@ import "src/events.sal"
 import "src/osc.sal"
 import "src/session.sal"
 import "src/skills.sal"
+import "src/mcp.sal"
 import "src/tools/common.sal"
 import "src/util.sal"
 
@@ -431,6 +432,10 @@ fn perm_kind(canon: &String) -> String ! alloc
         return "task"
     if str_eq(canon, "skill") != 0
         return "skill"
+    if str_eq(canon, "webfetch") != 0
+        return "webfetch"
+    if str_eq(canon, "websearch") != 0
+        return "websearch"
     ""
 
 # 1 si la ruta absoluta está fuera del directorio de trabajo (los skills no cuentan como fuera).
@@ -448,7 +453,11 @@ fn perm_outside(path: &String) -> Int ! io, alloc
 fn perm_check(c: &mut Ctx, canon: &String, d: &JsonDoc, a: Int) -> String ! io, alloc
     kind = perm_kind(&canon)
     if str_len(kind) == 0
-        return ""
+        # Herramientas MCP: se controlan por servidor (`permission.mcp.<servidor>`).
+        srv = mcp_server_of(c, &canon)
+        if str_len(&srv) == 0
+            return ""
+        return perm_gate(c, &"mcp", &srv, &json_dump(&d, a))
     input_json = json_dump(&d, a)
     subject = ""
     if str_eq(kind, "bash") != 0
@@ -457,6 +466,10 @@ fn perm_check(c: &mut Ctx, canon: &String, d: &JsonDoc, a: Int) -> String ! io, 
         subject = arg_str(&d, a, &"subagent_type,agent", "")
     elsif str_eq(kind, "skill") != 0
         subject = arg_str(&d, a, &"name", "")
+    elsif str_eq(kind, "webfetch") != 0
+        subject = arg_str(&d, a, &"url", "")
+    elsif str_eq(kind, "websearch") != 0
+        subject = arg_str(&d, a, &"query", "")
     else
         raw = arg_str(&d, a, &"filePath,file_path,path,file,directory", "")
         subject = path_abs(&raw)

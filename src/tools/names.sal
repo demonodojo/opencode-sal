@@ -51,4 +51,4 @@ fn tool_canon(name: &String) -> String ! alloc
 
 # Todas las herramientas registradas (las de fases posteriores se añaden aquí).
 fn tools_all_names() -> String ! alloc
-    tools_base_names() + ",todowrite,todoread,skill,task,question,memory"
+    tools_base_names() + ",todowrite,todoread,skill,task,question,memory,webfetch,websearch"

@@ -1,0 +1,98 @@
+# Hooks de ciclo de vida configurados en `"hooks"` de supercoder.json:
+#
+#   "hooks": {
+#     "tool.before": "python3 .agents/hooks/check.py",
+#     "tool.after": [ "python3 .agents/hooks/log.py", "true" ],
+#     "edit.after": "...", "session.start": "...", "stop": "..."
+#   }
+#
+# Cada comando recibe un objeto JSON por stdin con el evento y se ejecuta en el directorio de
+# trabajo. Si un hook de `tool.before` sale con código 2, la herramienta no se ejecuta y su
+# salida se devuelve al modelo como motivo del bloqueo. La salida del resto de hooks se añade
+# al resultado de la herramienta (limitada) para que el modelo la vea.
+
+import "io/io.sal"
+import "salkit/json.sal"
+import "salkit/strbuf.sal"
+import "salkit/proc.sal"
+import "src/agent/ctx.sal"
+import "src/config.sal"
+import "src/util.sal"
+
+struct HookReply
+    blocked: Int
+    output: String
+
+fn hook_reply(blocked: Int, output: String) -> HookReply
+    HookReply(blocked, output)
+
+fn hook_blocked(r: &HookReply) -> Int
+    r.blocked
+
+fn hook_output(r: &HookReply) -> String ! alloc
+    r.output.dup()
+
+# Comillas de shell simples ('texto' con las internas escapadas).
+fn hook_sh_quote(s: &String) -> String ! alloc
+    "'" + sk_join(&sk_split_char(&s, 39), &"'\\''") + "'"
+
+# Comandos del hook `event` (una cadena o un array de cadenas).
+fn hook_commands(c: &Ctx, event: &String) -> List[String] ! io, alloc
+    out = sk_sl_new()
+    cfg = ctx_cfg(c)
+    d = cfg_doc(cfg)
+    h = json_get(&d, json_root(&d), &"hooks")
+    if h < 0
+        return out
+    n = json_get(&d, h, &event)
+    if n < 0
+        return out
+    if json_is_string(&d, n) != 0
+        x = sk_sl_push(&mut out, json_str(&d, n).dup())
+        return out
+    if json_is_array(&d, n) != 0
+        k = json_first(&d, n)
+        while k >= 0
+            if json_is_string(&d, k) != 0
+                x = sk_sl_push(&mut out, json_str(&d, k).dup())
+            k = json_next(&d, k)
+    out
+
+# Ejecuta los hooks de `event` con `payload` por stdin. Se detiene en el primero que bloquea.
+fn hooks_run(c: &Ctx, event: &String, payload: &String) -> HookReply ! io, alloc
+    cmds = hook_commands(c, event)
+    if sk_sl_len(&cmds) == 0
+        return hook_reply(0, "")
+    out = ""
+    blocked = 0
+    i = 0
+    while i < sk_sl_len(&cmds)
+        cmd = sk_sl_get(&cmds, i)
+        if str_len(sk_trim(&cmd)) > 0
+            script = "printf '%s' " + hook_sh_quote(payload) + " | " + cmd
+            r = proc_sh(&ctx_shell(c), &script, &cwd_path(), 30000, 20000)
+            txt = sk_trim(proc_output(&r))
+            if proc_exit(&r) == 2
+                blocked = 1
+                if str_len(&txt) > 0
+                    if str_len(&out) > 0
+                        out = out + char_to_str(10)
+                    out = out + txt
+                return hook_reply(blocked, out)
+            if str_len(&txt) > 0
+                if str_len(&out) > 0
+                    out = out + char_to_str(10)
+                out = out + txt
+        i = i + 1
+    hook_reply(blocked, out)
+
+# Payload de un evento de herramienta: el JSON de argumentos se incrusta tal cual.
+fn hook_tool_payload(c: &Ctx, event: &String, tool: &String, input_json: &String, output: &String) -> String ! alloc
+    jb_obj(&(jb_kv(&"event", &json_quote(event)) + "," + jb_kv(&"session", &json_quote(&ctx_session(c))) + "," + jb_kv(&"tool", &json_quote(tool)) + "," + jb_kv(&"input", input_json) + "," + jb_kv(&"output", &json_quote(output))))
+
+# Payload de un evento con solo el nombre y los datos de `extra`.
+fn hook_payload(c: &Ctx, event: &String, extra: &String) -> String ! alloc
+    body = jb_kv(&"event", &json_quote(event)) + "," + jb_kv(&"session", &json_quote(&ctx_session(c)))
+    if str_len(extra) > 0
+        body = body + "," + extra
+    jb_obj(&body)

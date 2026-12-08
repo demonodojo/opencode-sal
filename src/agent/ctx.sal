@@ -1,5 +1,7 @@
 # Contexto de una ejecución del agente: un struct con campos tipados.
 
+import "salkit/json.sal"
+import "salkit/strbuf.sal"
 import "src/config.sal"
 
 struct TokenUsage
@@ -41,6 +43,9 @@ struct Ctx
     pending: String
     osc: Int
     journal: String
+    mcp_tools: String
+    mcp_servers: String
+    mcp_next_id: Int
 
 fn ctx_journal(c: &Ctx) -> String ! alloc
     c.journal.dup()
@@ -49,8 +54,87 @@ fn ctx_set_journal(c: &mut Ctx, v: &String) -> Int ! alloc
     c.journal = v.dup()
     0
 
+# Herramientas MCP descubiertas al arrancar el turno (una por línea, JSON).
+fn ctx_mcp_tools(c: &Ctx) -> String ! alloc
+    c.mcp_tools.dup()
+
+fn ctx_mcp_add_tool(c: &mut Ctx, line: &String) -> Int ! alloc
+    if str_len(c.mcp_tools) > 0
+        c.mcp_tools = c.mcp_tools + char_to_str(10)
+    c.mcp_tools = c.mcp_tools + line
+    0
+
+# Servidores MCP vivos en este turno (uno por línea, JSON).
+fn ctx_mcp_servers(c: &Ctx) -> String ! alloc
+    c.mcp_servers.dup()
+
+fn ctx_mcp_add_server(c: &mut Ctx, line: &String) -> Int ! alloc
+    if str_len(c.mcp_servers) > 0
+        c.mcp_servers = c.mcp_servers + char_to_str(10)
+    c.mcp_servers = c.mcp_servers + line
+    0
+
+fn ctx_mcp_server(c: &Ctx, name: &String) -> String ! alloc
+    lines = sk_split_lines(&c.mcp_servers)
+    i = 0
+    while i < sk_sl_len(&lines)
+        ln = sk_sl_get(&lines, i)
+        if str_len(sk_trim(&ln)) > 0
+            dd = json_parse(&ln)
+            if json_ok(&dd) != 0
+                if str_eq(&json_get_str(&dd, json_root(&dd), &"name"), name) != 0
+                    return ln.dup()
+        i = i + 1
+    ""
+
+fn ctx_mcp_remove_server(c: &mut Ctx, name: &String) -> Int ! alloc
+    keep = sk_sl_new()
+    lines = sk_split_lines(&c.mcp_servers)
+    i = 0
+    while i < sk_sl_len(&lines)
+        ln = sk_sl_get(&lines, i)
+        if str_len(sk_trim(&ln)) > 0
+            dd = json_parse(&ln)
+            keep_line = 1
+            if json_ok(&dd) != 0
+                if str_eq(&json_get_str(&dd, json_root(&dd), &"name"), name) != 0
+                    keep_line = 0
+            if keep_line != 0
+                x = sk_sl_push(&mut keep, ln.dup())
+        i = i + 1
+    c.mcp_servers = sk_join(&keep, &char_to_str(10))
+    0
+
+fn ctx_mcp_replace_server(c: &mut Ctx, name: &String, line: &String) -> Int ! alloc
+    keep = sk_sl_new()
+    lines = sk_split_lines(&c.mcp_servers)
+    i = 0
+    while i < sk_sl_len(&lines)
+        ln = sk_sl_get(&lines, i)
+        if str_len(sk_trim(&ln)) > 0
+            dd = json_parse(&ln)
+            same = 0
+            if json_ok(&dd) != 0
+                if str_eq(&json_get_str(&dd, json_root(&dd), &"name"), name) != 0
+                    same = 1
+            if same != 0
+                x = sk_sl_push(&mut keep, line.dup())
+            else
+                x = sk_sl_push(&mut keep, ln.dup())
+        i = i + 1
+    c.mcp_servers = sk_join(&keep, &char_to_str(10))
+    0
+
+fn ctx_mcp_clear_servers(c: &mut Ctx) -> Int
+    c.mcp_servers = ""
+    0
+
+fn ctx_mcp_next(c: &mut Ctx) -> Int
+    c.mcp_next_id = c.mcp_next_id + 1
+    c.mcp_next_id
+
 fn ctx_new() -> Ctx ! alloc
-    Ctx(Cfg(""), d"", List.new[String](), d"", 0, 0, d"", TokenUsage(0, 0), 0, 0, d"", d"", d"", 0, 0, 0, 0, PermissionState(d"", d"", d""), d"", 0, d"", d"", 0, d"")
+    Ctx(Cfg(""), d"", List.new[String](), d"", 0, 0, d"", TokenUsage(0, 0), 0, 0, d"", d"", d"", 0, 0, 0, 0, PermissionState(d"", d"", d""), d"", 0, d"", d"", 0, d"", d"", d"", 0)
 
 fn ctx_cfg(c: &Ctx) -> &Cfg
     &c.cfg

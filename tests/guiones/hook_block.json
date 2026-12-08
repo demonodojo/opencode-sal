@@ -1,0 +1,8 @@
+{
+  "name": "hook_block",
+  "description": "Un comando bash que el hook bloquea y una respuesta final",
+  "steps": [
+    { "type": "tool_calls", "name": "bash", "arguments": { "command": "rm -rf /tmp/no-deberia-existir" } },
+    { "type": "content", "text": "hecho" }
+  ]
+}

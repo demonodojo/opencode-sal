@@ -2,11 +2,16 @@
 # <home>/sessions/<id>/messages.json y se recarga con --continue.
 #
 # <home> = $SUPERCODER_HOME, o $HOME/.local/share/supercoder, o /var/supercoder (soso).
+#
+# Exportar produce Markdown legible con las herramientas plegadas y, al final, un bloque
+# `<!--sc-json ... -->` con los mensajes originales para que la importación sea exacta.
 
 import "io/env.sal"
 import "salkit/json.sal"
 import "salkit/fsx.sal"
 import "salkit/strbuf.sal"
+import "salkit/proc.sal"
+import "src/util.sal"
 
 struct Session
     id: String
@@ -48,6 +53,168 @@ fn session_home() -> String ! io, alloc
 
 fn session_dir(id: &String) -> String ! io, alloc
     Session(id.dup()).dir()
+
+# 1 si el id solo usa letras, dígitos, punto, guion y guion bajo (nombres de directorio seguros).
+fn session_id_ok(id: &String) -> Int
+    if str_len(id) == 0
+        return 0
+    i = 0
+    while i < str_len(id)
+        c = str_char(id, i)
+        keep = 0
+        if c >= 65
+            if c <= 90
+                keep = 1
+        if c >= 97
+            if c <= 122
+                keep = 1
+        if c >= 48
+            if c <= 57
+                keep = 1
+        if c == 46
+            keep = 1
+        if c == 45
+            keep = 1
+        if c == 95
+            keep = 1
+        if keep == 0
+            return 0
+        i = i + 1
+    1
+
+fn session_sh_quote(s: &String) -> String ! alloc
+    "'" + sk_join(&sk_split_char(&s, 39), &"'\\''") + "'"
+
+# Borra la carpeta de la sesión (historial, tareas, permisos y diario de undo).
+fn session_delete(id: &String) -> Int ! io, alloc
+    if session_id_ok(id) == 0
+        return 0 - 1
+    dir = session_dir(id)
+    if fsx_is_dir(&dir) == 0
+        return 0 - 1
+    script = "rm -rf -- " + session_sh_quote(&dir)
+    r = proc_sh(&"/bin/sh", &script, &cwd_path(), 20000, 2000)
+    if proc_exit(&r) != 0
+        return 0 - 1
+    0
+
+fn session_md_cap(s: &String, max: Int) -> String ! alloc
+    t = sk_trim(s)
+    if str_len(&t) > max
+        t = str_slice(&t, 0, max) + "…"
+    t
+
+# Markdown de la sesión con las herramientas plegadas y el JSON original al final.
+fn session_export_md(id: &String) -> String ! io, alloc
+    msgs = session_load(id)
+    nl = char_to_str(10)
+    out = "# Sesión " + id + nl + nl + int_to_str(sk_sl_len(&msgs)) + " mensajes" + nl
+    i = 0
+    while i < sk_sl_len(&msgs)
+        d = json_parse(sk_sl_get(&msgs, i))
+        if json_ok(&d) != 0
+            r = json_root(&d)
+            role = json_get_str(&d, r, &"role")
+            if str_eq(&role, "user") != 0
+                text = json_get_str(&d, r, &"content")
+                if str_len(text) == 0
+                    cn = json_get(&d, r, &"content")
+                    if cn >= 0
+                        k = json_first(&d, cn)
+                        while k >= 0
+                            if str_eq(&json_get_str(&d, k, &"type"), "text") != 0
+                                text = text + json_get_str(&d, k, &"text")
+                            k = json_next(&d, k)
+                out = out + nl + "## Usuario" + nl + nl + session_md_cap(&text, 12000) + nl
+            elsif str_eq(&role, "assistant") != 0
+                text = json_get_str(&d, r, &"content")
+                out = out + nl + "## Asistente" + nl
+                if str_len(sk_trim(&text)) > 0
+                    out = out + nl + session_md_cap(&text, 12000) + nl
+                tcs = json_get(&d, r, &"tool_calls")
+                if tcs >= 0
+                    k = json_first(&d, tcs)
+                    while k >= 0
+                        fnode = json_get(&d, k, &"function")
+                        name = json_get_str(&d, fnode, &"name")
+                        args = json_get_str(&d, fnode, &"arguments")
+                        out = out + nl + "<details><summary>herramienta " + name + "</summary>" + nl + nl + "```json" + nl + session_md_cap(&args, 4000) + nl + "```" + nl + nl + "</details>" + nl
+                        k = json_next(&d, k)
+            elsif str_eq(&role, "tool") != 0
+                out = out + nl + "<details><summary>resultado</summary>" + nl + nl + "```" + nl + session_md_cap(&json_get_str(&d, r, &"content"), 8000) + nl + "```" + nl + nl + "</details>" + nl
+        i = i + 1
+    out = out + nl + "<!--sc-json" + nl + jb_arr(&jb_join(&msgs)) + nl + "-->" + nl
+    out
+
+# Mensajes del bloque `<!--sc-json ... -->`; lista vacía si no está.
+fn session_import_embedded(text: &String) -> List[String] ! alloc
+    out = sk_sl_new()
+    a = sk_index_of(text, &"<!--sc-json")
+    if a < 0
+        return out
+    b = sk_index_from(text, &"-->", a)
+    if b < 0
+        return out
+    body = sk_trim(&str_slice(text, a + 11, b))
+    d = json_parse(&body)
+    if json_ok(&d) == 0
+        return out
+    r = json_root(&d)
+    if json_is_array(&d, r) == 0
+        return out
+    k = json_first(&d, r)
+    while k >= 0
+        x = sk_sl_push(&mut out, json_dump(&d, k))
+        k = json_next(&d, k)
+    out
+
+# Importación de un Markdown sin bloque incrustado: secciones "## Usuario" y "## Asistente".
+fn session_import_md(text: &String) -> List[String] ! alloc
+    out = sk_sl_new()
+    lines = sk_split_lines(text)
+    role = ""
+    body = ""
+    i = 0
+    while i < sk_sl_len(&lines)
+        ln = sk_sl_get(&lines, i)
+        heading = ""
+        if str_eq(&ln, "## Usuario") != 0
+            heading = "user"
+        elsif str_eq(&ln, "## Asistente") != 0
+            heading = "assistant"
+        if str_len(&heading) > 0
+            if str_len(&role) > 0
+                if str_len(sk_trim(&body)) > 0
+                    if str_eq(&role, "user") != 0
+                        x = sk_sl_push(&mut out, jb_obj(&(jb_kv(&"role", &json_quote(&"user")) + "," + jb_kv(&"content", &json_quote(&sk_trim(&body))))))
+                    else
+                        x = sk_sl_push(&mut out, jb_obj(&(jb_kv(&"role", &json_quote(&"assistant")) + "," + jb_kv(&"content", &json_quote(&sk_trim(&body))))))
+            role = heading
+            body = ""
+        elsif sk_starts_with(&ln, &"<details") != 0
+            body = body.dup()
+        elsif sk_starts_with(&ln, &"</details") != 0
+            body = body.dup()
+        elsif str_eq(&role, "") != 0
+            body = body.dup()
+        else
+            body = body + ln + char_to_str(10)
+        i = i + 1
+    if str_len(&role) > 0
+        if str_len(sk_trim(&body)) > 0
+            if str_eq(&role, "user") != 0
+                x = sk_sl_push(&mut out, jb_obj(&(jb_kv(&"role", &json_quote(&"user")) + "," + jb_kv(&"content", &json_quote(&sk_trim(&body))))))
+            else
+                x = sk_sl_push(&mut out, jb_obj(&(jb_kv(&"role", &json_quote(&"assistant")) + "," + jb_kv(&"content", &json_quote(&sk_trim(&body))))))
+    out
+
+# Carga los mensajes de un Markdown exportado. La lista puede quedar vacía.
+fn session_import_file(path: &String) -> List[String] ! io, alloc
+    text = fsx_read_text_max(path, 8000000)
+    msgs = session_import_embedded(&text)
+    if sk_sl_len(&msgs) > 0
+        return msgs
+    session_import_md(&text)
 
 fn session_file(id: &String, name: &String) -> String ! io, alloc
     Session(id.dup()).file(name)

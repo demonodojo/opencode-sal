@@ -1,0 +1,618 @@
+# Servidores MCP (Model Context Protocol) configurados en `"mcp"` de supercoder.json:
+#
+#   "mcp": {
+#     "fs": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
+#             "env": { "API_KEY": "..." }, "timeout_ms": 30000 },
+#     "docs": { "url": "http://127.0.0.1:8765/mcp", "headers": { "Authorization": "Bearer ..." } }
+#   }
+#
+# Cada herramienta que publica un servidor se ofrece al modelo como `servidor_herramienta`
+# (minúsculas; cualquier carácter que no sea letra, dígito o '_' pasa a '_').
+# Los procesos stdio se lanzan al empezar el turno y se cierran al terminarlo.
+
+import "io/io.sal"
+import "salkit/json.sal"
+import "salkit/fsx.sal"
+import "salkit/strbuf.sal"
+import "salkit/http.sal"
+import "src/agent/child.sal"
+import "src/agent/ctx.sal"
+import "src/config.sal"
+import "src/events.sal"
+import "src/tools/common.sal"
+
+struct RpcReply
+    ok: Int
+    body: String
+    session: String
+
+fn rpc_ok(body: String) -> RpcReply
+    RpcReply(1, body, "")
+
+fn rpc_err(msg: String) -> RpcReply
+    RpcReply(0, msg, "")
+
+fn mcp_tab() -> String ! alloc
+    char_to_str(9)
+
+# ---------------------------------------------------------------- configuración
+
+fn mcp_cfg_path() -> String ! io, alloc
+    if fsx_is_file(&".supercoder/supercoder.json") != 0
+        return ".supercoder/supercoder.json"
+    if fsx_is_file(&"supercoder.json") != 0
+        return "supercoder.json"
+    ".supercoder/supercoder.json"
+
+fn mcp_server_names(c: &Cfg) -> List[String] ! alloc
+    out = sk_sl_new()
+    d = cfg_doc(c)
+    m = json_get(&d, json_root(&d), &"mcp")
+    if m >= 0
+        if json_is_object(&d, m) != 0
+            k = json_first(&d, m)
+            while k >= 0
+                x = sk_sl_push(&mut out, json_key(&d, k).dup())
+                k = json_next(&d, k)
+    out
+
+fn mcp_has_servers(c: &Cfg) -> Int ! alloc
+    if sk_sl_len(&mcp_server_names(c)) > 0
+        1
+    else
+        0
+
+fn mcp_timeout(d: &JsonDoc, node: Int) -> Int
+    t = json_get_int(d, node, &"timeout_ms")
+    if t > 0
+        return t
+    30000
+
+fn mcp_args_list(d: &JsonDoc, node: Int) -> List[String] ! alloc
+    out = sk_sl_new()
+    a = json_get(d, node, &"args")
+    if a >= 0
+        if json_is_array(d, a) != 0
+            k = json_first(d, a)
+            while k >= 0
+                x = sk_sl_push(&mut out, json_str(d, k).dup())
+                k = json_next(d, k)
+    out
+
+fn mcp_env_pairs(d: &JsonDoc, node: Int) -> List[String] ! alloc
+    out = sk_sl_new()
+    e = json_get(d, node, &"env")
+    if e >= 0
+        if json_is_object(d, e) != 0
+            k = json_first(d, e)
+            while k >= 0
+                v = json_str(d, k)
+                x = sk_sl_push(&mut out, json_key(d, k) + "=" + v)
+                k = json_next(d, k)
+    out
+
+fn mcp_headers_json(d: &JsonDoc, node: Int) -> String ! alloc
+    h = json_get(d, node, &"headers")
+    if h < 0
+        return jb_obj(&"")
+    if json_is_object(d, h) == 0
+        return jb_obj(&"")
+    json_dump(d, h)
+
+# Comillas de shell: 'texto' con las comillas simples internas escapadas.
+fn mcp_sh_quote(s: &String) -> String ! alloc
+    "'" + sk_join(&sk_split_char(&s, 39), &"'\\''") + "'"
+
+# ---------------------------------------------------------------- lanzar procesos
+
+fn mcp_launch(d: &JsonDoc, node: Int) -> Int ! io, alloc
+    cmd = json_get_str(d, node, &"command")
+    args = mcp_args_list(d, node)
+    env = mcp_env_pairs(d, node)
+    if sk_sl_len(&env) == 0
+        return child_start(&cmd, &args)
+    # Sin API para fijar el entorno del hijo: `sh -c` con las variables delante. `exec`
+    # sustituye el shell por el servidor para que al matarlo no quede un proceso huérfano
+    # con los pipes abiertos.
+    parts = sk_sl_new()
+    x = sk_sl_push(&mut parts, mcp_sh_quote(&cmd))
+    i = 0
+    while i < sk_sl_len(&args)
+        x = sk_sl_push(&mut parts, mcp_sh_quote(sk_sl_get(&args, i)))
+        i = i + 1
+    script = sk_join(&env, &" ") + " exec " + sk_join(&parts, &" ")
+    sh_args = sk_sl_new()
+    x = sk_sl_push(&mut sh_args, "-c")
+    x = sk_sl_push(&mut sh_args, script)
+    child_start(&"/bin/sh", &sh_args)
+
+# ---------------------------------------------------------------- JSON-RPC
+
+fn mcp_line(id: Int, method: &String, params: &String) -> String ! alloc
+    jb_obj(&(jb_kv(&"jsonrpc", &json_quote(&"2.0")) + "," + jb_kv(&"id", &int_to_str(id)) + "," + jb_kv(&"method", &json_quote(&method)) + "," + jb_kv(&"params", &params)))
+
+fn mcp_notification(method: &String) -> String ! alloc
+    jb_obj(&(jb_kv(&"jsonrpc", &json_quote(&"2.0")) + "," + jb_kv(&"method", &json_quote(&method))))
+
+fn mcp_read(h: Int, want: Int, timeout_ms: Int) -> RpcReply ! io, alloc
+    waited = 0
+    while waited <= timeout_ms
+        line = child_read_line_idle(h, 1000)
+        if str_eq(&line, &char_to_str(4)) != 0
+            return rpc_err("MCP server closed the connection")
+        if str_len(sk_trim(&line)) > 0
+            d = json_parse(&line)
+            if json_ok(&d) != 0
+                r = json_root(&d)
+                idn = json_get(&d, r, &"id")
+                if idn >= 0
+                    if json_int(&d, idn) == want
+                        e = json_get(&d, r, &"error")
+                        if e >= 0
+                            msg = json_get_str(&d, e, &"message")
+                            if str_len(&msg) == 0
+                                msg = "MCP error"
+                            return rpc_err(msg)
+                        res = json_get(&d, r, &"result")
+                        if res < 0
+                            return rpc_err("MCP server returned no result")
+                        return rpc_ok(json_dump(&d, res))
+        waited = waited + 1000
+    rpc_err("MCP server timed out")
+
+# Una petición al servidor, por stdio o por HTTP (según su registro).
+fn mcp_request(c: &mut Ctx, server: &String, id: Int, method: &String, params: &String) -> RpcReply ! io, alloc
+    rec = ctx_mcp_server(c, &server)
+    if str_len(&rec) == 0
+        return rpc_err(("MCP server '" + server + "' is not running"))
+    d = json_parse(&rec)
+    r = json_root(&d)
+    tmo = json_get_int(&d, r, &"timeout_ms")
+    if str_eq(&json_get_str(&d, r, &"kind"), "http") != 0
+        url = json_get_str(&d, r, &"url")
+        headers = json_get_str(&d, r, &"headers")
+        sess = json_get_str(&d, r, &"session")
+        return mcp_http_rpc(&url, &headers, &sess, id, method, params, tmo)
+    h = json_get_int(&d, r, &"handle")
+    if h <= 0
+        return rpc_err(("MCP server '" + server + "' is not running"))
+    x = child_write_line(h, &mcp_line(id, method, params))
+    mcp_read(h, id, tmo)
+
+# ---------------------------------------------------------------- HTTP (Streamable HTTP)
+
+# Cabeceras extra de `"headers"` como líneas "Nombre: valor".
+fn mcp_http_headers(headers_json: &String) -> String ! alloc
+    d = json_parse(headers_json)
+    if json_ok(&d) == 0
+        return ""
+    r = json_root(&d)
+    if json_is_object(&d, r) == 0
+        return ""
+    out = ""
+    k = json_first(&d, r)
+    while k >= 0
+        out = out + json_key(&d, k) + ": " + json_str(&d, k) + char_to_str(13) + char_to_str(10)
+        k = json_next(&d, k)
+    out
+
+# Host y puerto de una URL http://host:puerto/ruta (sin TLS).
+fn mcp_url_host(url: &String) -> String ! alloc
+    rest = url.dup()
+    if sk_starts_with(&rest, &"http://") != 0
+        rest = str_slice(&rest, 7, str_len(&rest))
+    i = sk_index_of(&rest, &"/")
+    if i >= 0
+        rest = str_slice(&rest, 0, i)
+    j = sk_index_of(&rest, &":")
+    if j >= 0
+        return str_slice(&rest, 0, j)
+    rest
+
+fn mcp_url_port(url: &String) -> Int ! alloc
+    rest = url.dup()
+    if sk_starts_with(&rest, &"http://") != 0
+        rest = str_slice(&rest, 7, str_len(&rest))
+    i = sk_index_of(&rest, &"/")
+    if i >= 0
+        rest = str_slice(&rest, 0, i)
+    j = sk_index_of(&rest, &":")
+    if j >= 0
+        return sk_parse_int(&str_slice(&rest, j + 1, str_len(&rest)))
+    80
+
+fn mcp_url_path(url: &String) -> String ! alloc
+    rest = url.dup()
+    if sk_starts_with(&rest, &"http://") != 0
+        rest = str_slice(&rest, 7, str_len(&rest))
+    i = sk_index_of(&rest, &"/")
+    if i >= 0
+        return str_slice(&rest, i, str_len(&rest))
+    "/"
+
+# Primer mensaje JSON de una respuesta SSE (`data: {...}`), o el cuerpo tal cual.
+fn mcp_sse_pick(body: &String) -> String ! alloc
+    t = sk_trim(body)
+    if sk_starts_with(&t, &"{") != 0
+        return t
+    lines = sk_split_lines(&t)
+    i = 0
+    while i < sk_sl_len(&lines)
+        ln = sk_trim(sk_sl_get(&lines, i))
+        if sk_starts_with(&ln, &"data:") != 0
+            sliced = str_slice(&ln, 5, str_len(&ln))
+            data = sk_trim(&sliced)
+            if sk_starts_with(&data, &"{") != 0
+                if sk_contains(&data, &"id") != 0
+                    if sk_contains(&data, &"result") != 0
+                        return data
+                    if sk_contains(&data, &"error") != 0
+                        return data
+        i = i + 1
+    ""
+
+fn mcp_http_session_header(session: &String) -> String ! alloc
+    if str_len(session) == 0
+        return ""
+    "Mcp-Session-Id: " + session + char_to_str(13) + char_to_str(10)
+
+fn mcp_http_rpc(url: &String, headers_json: &String, session: &String, id: Int, method: &String, params: &String, timeout_ms: Int) -> RpcReply ! io, alloc
+    host = mcp_url_host(url)
+    port = mcp_url_port(url)
+    path = mcp_url_path(url)
+    body = mcp_line(id, method, params)
+    extra = sk_trim(&("Content-Type: application/json" + char_to_str(13) + char_to_str(10) + "Accept: application/json, text/event-stream" + char_to_str(13) + char_to_str(10) + mcp_http_session_header(session) + mcp_http_headers(headers_json)))
+    res = http_request(&"POST", &host, port, &path, &extra, &body, timeout_ms, 1048576)
+    if http_status(&res) == 0
+        return rpc_err(("MCP HTTP error: " + http_error(&res)))
+    if http_status(&res) >= 400
+        return rpc_err(("MCP HTTP " + int_to_str(http_status(&res)) + ": " + str_slice(http_body(&res), 0, 400)))
+    payload = mcp_sse_pick(http_body(&res))
+    if str_len(&payload) == 0
+        return rpc_err("MCP HTTP response had no JSON message")
+    d = json_parse(&payload)
+    if json_ok(&d) == 0
+        return rpc_err("MCP HTTP response was not valid JSON")
+    r = json_root(&d)
+    e = json_get(&d, r, &"error")
+    if e >= 0
+        msg = json_get_str(&d, e, &"message")
+        if str_len(&msg) == 0
+            msg = "MCP error"
+        return rpc_err(msg)
+    res_node = json_get(&d, r, &"result")
+    if res_node < 0
+        return rpc_err("MCP HTTP response had no result")
+    sid = http_header(&res, &"Mcp-Session-Id")
+    if str_len(&sid) == 0
+        sid = session.dup()
+    RpcReply(1, json_dump(&d, res_node), sid.dup())
+
+# Notificación por HTTP (sin id): el servidor puede responder 202 sin cuerpo.
+fn mcp_http_notification(url: &String, headers_json: &String, session: &String, method: &String) -> Int ! io, alloc
+    host = mcp_url_host(url)
+    port = mcp_url_port(url)
+    path = mcp_url_path(url)
+    body = mcp_notification(method)
+    extra = sk_trim(&("Content-Type: application/json" + char_to_str(13) + char_to_str(10) + "Accept: application/json, text/event-stream" + char_to_str(13) + char_to_str(10) + mcp_http_session_header(session) + mcp_http_headers(headers_json)))
+    res = http_request(&"POST", &host, port, &path, &extra, &body, 10000, 1024)
+    0
+
+# ---------------------------------------------------------------- arranque y parada
+
+fn mcp_server_rec(name: &String, kind: &String, handle: Int, url: &String, headers: &String, timeout_ms: Int, session: &String) -> String ! alloc
+    jb_obj(&(jb_kv(&"name", &json_quote(name)) + "," + jb_kv(&"kind", &json_quote(kind)) + "," + jb_kv(&"handle", &int_to_str(handle)) + "," + jb_kv(&"url", &json_quote(url)) + "," + jb_kv(&"headers", &json_quote(headers)) + "," + jb_kv(&"timeout_ms", &int_to_str(timeout_ms)) + "," + jb_kv(&"session", &json_quote(session))))
+
+fn mcp_start_one(c: &mut Ctx, name: &String, d: &JsonDoc, node: Int) -> Int ! io, alloc
+    if json_is_object(d, node) == 0
+        return 0 - 1
+    url = json_get_str(d, node, &"url")
+    kind = "stdio"
+    if str_len(&url) > 0
+        kind = "http"
+    tmo = mcp_timeout(d, node)
+    handle = 0 - 1
+    if str_eq(&kind, "stdio") != 0
+        handle = mcp_launch(d, node)
+        if handle < 0
+            return 0 - 1
+    rec = mcp_server_rec(name, &kind, handle, &url, &mcp_headers_json(d, node), tmo, &"")
+    x = ctx_mcp_add_server(c, &rec)
+    id = ctx_mcp_next(c)
+    init = jb_obj(&(jb_kv(&"protocolVersion", &json_quote(&"2025-06-18")) + "," + jb_kv(&"capabilities", &jb_obj(&"")) + "," + jb_kv(&"clientInfo", &jb_obj(&(jb_kv(&"name", &json_quote(&"supercoder")) + "," + jb_kv(&"version", &json_quote(&"0.5.0")))))))
+    rep = mcp_request(c, name, id, &"initialize", &init)
+    if rep.ok == 0
+        x = ev_status(c, &("MCP " + name + " no arrancó: " + rep.body))
+        x2 = mcp_stop_one(c, name)
+        return 0 - 1
+    if str_eq(&kind, "stdio") != 0
+        x = child_write_line(handle, &mcp_notification(&"notifications/initialized"))
+    else
+        if str_len(&rep.session) > 0
+            rec2 = mcp_server_rec(name, &kind, handle, &url, &mcp_headers_json(d, node), tmo, &rep.session)
+            x = ctx_mcp_replace_server(c, name, &rec2)
+        x = mcp_http_notification(&url, &mcp_headers_json(d, node), &rep.session, &"notifications/initialized")
+    id2 = ctx_mcp_next(c)
+    rep2 = mcp_request(c, name, id2, &"tools/list", &jb_obj(&""))
+    if rep2.ok == 0
+        x = ev_status(c, &("MCP " + name + " no listó herramientas: " + rep2.body))
+        x3 = mcp_stop_one(c, name)
+        return 0 - 1
+    mcp_register_tools(c, name, &rep2.body)
+
+fn mcp_start_all(c: &mut Ctx) -> Int ! io, alloc
+    raw = cfg_raw(ctx_cfg(c)).dup()
+    if str_len(sk_trim(&raw)) == 0
+        return 0
+    d = json_parse(&raw)
+    if json_ok(&d) == 0
+        return 0
+    m = json_get(&d, json_root(&d), &"mcp")
+    if m < 0
+        return 0
+    if json_is_object(&d, m) == 0
+        return 0
+    started = 0
+    k = json_first(&d, m)
+    while k >= 0
+        name = json_key(&d, k).dup()
+        r = mcp_start_one(c, &name, &d, k)
+        if r == 0
+            started = started + 1
+        k = json_next(&d, k)
+    started
+
+fn mcp_stop_one(c: &mut Ctx, server: &String) -> Int ! io, alloc
+    rec = ctx_mcp_server(c, &server)
+    if str_len(&rec) > 0
+        d = json_parse(&rec)
+        r = json_root(&d)
+        h = json_get_int(&d, r, &"handle")
+        if h > 0
+            x = child_kill(h)
+            y = child_finish(h)
+    ctx_mcp_remove_server(c, &server)
+
+fn mcp_stop_all(c: &mut Ctx) -> Int ! io, alloc
+    lines = sk_split_lines(&ctx_mcp_servers(c))
+    i = 0
+    while i < sk_sl_len(&lines)
+        ln = sk_sl_get(&lines, i)
+        if str_len(sk_trim(&ln)) > 0
+            d = json_parse(&ln)
+            if json_ok(&d) != 0
+                name = json_get_str(&d, json_root(&d), &"name")
+                x = mcp_stop_one(c, &name)
+        i = i + 1
+    ctx_mcp_clear_servers(c)
+
+# ---------------------------------------------------------------- herramientas
+
+fn mcp_sanitize(s: &String) -> String ! alloc
+    out = ""
+    i = 0
+    while i < str_len(s)
+        c = str_char(s, i)
+        if c >= 65
+            if c <= 90
+                c = c + 32
+        keep = 0
+        if c >= 97
+            if c <= 122
+                keep = 1
+        if c >= 48
+            if c <= 57
+                keep = 1
+        if c == 95
+            keep = 1
+        if keep == 0
+            c = 95
+        out = out + char_to_str(c)
+        i = i + 1
+    out
+
+fn mcp_tool_name(server: &String, tool: &String) -> String ! alloc
+    mcp_sanitize(server) + "_" + mcp_sanitize(tool)
+
+fn mcp_register_tools(c: &mut Ctx, server: &String, result: &String) -> Int ! alloc
+    d = json_parse(result)
+    if json_ok(&d) == 0
+        return 0 - 1
+    r = json_root(&d)
+    tools = json_get(&d, r, &"tools")
+    if tools < 0
+        return 0
+    if json_is_array(&d, tools) == 0
+        return 0
+    k = json_first(&d, tools)
+    while k >= 0
+        tname = json_get_str(&d, k, &"name")
+        if str_len(&tname) > 0
+            desc = json_get_str(&d, k, &"description")
+            sch = json_get(&d, k, &"inputSchema")
+            schema = jb_obj(&(jb_kv(&"type", &json_quote(&"object")) + "," + jb_kv(&"properties", &jb_obj(&""))))
+            if sch >= 0
+                if json_is_object(&d, sch) != 0
+                    schema = json_dump(&d, sch)
+            full = mcp_tool_name(server, &tname)
+            rec = jb_obj(&(jb_kv(&"name", &json_quote(&full)) + "," + jb_kv(&"server", &json_quote(server)) + "," + jb_kv(&"tool", &json_quote(&tname)) + "," + jb_kv(&"description", &json_quote(&desc)) + "," + jb_kv(&"parameters", &schema)))
+            x = ctx_mcp_add_tool(c, &rec)
+        k = json_next(&d, k)
+    0
+
+# Array JSON con las definiciones de las herramientas MCP (vacío si no hay ninguna).
+fn mcp_tool_defs(c: &Ctx) -> String ! alloc
+    lines = sk_split_lines(&ctx_mcp_tools(c))
+    out = sk_sl_new()
+    i = 0
+    while i < sk_sl_len(&lines)
+        ln = sk_sl_get(&lines, i)
+        if str_len(sk_trim(&ln)) > 0
+            d = json_parse(&ln)
+            if json_ok(&d) != 0
+                r = json_root(&d)
+                nm = json_get_str(&d, r, &"name")
+                desc = json_get_str(&d, r, &"description")
+                srv = json_get_str(&d, r, &"server")
+                params = json_get(&d, r, &"parameters")
+                if params >= 0
+                    fn_part = jb_obj(&(jb_kv(&"name", &json_quote(&nm)) + "," + jb_kv(&"description", &json_quote(&("[" + srv + "] " + desc))) + "," + jb_kv(&"parameters", &json_dump(&d, params))))
+                    x = sk_sl_push(&mut out, jb_obj(&(jb_kv(&"type", &json_quote(&"function")) + "," + jb_kv(&"function", &fn_part))))
+        i = i + 1
+    jb_arr(&jb_join(&out))
+
+# "servidor<TAB>herramienta" de una herramienta MCP, o "" si el nombre no es de MCP.
+fn mcp_find(c: &Ctx, name: &String) -> String ! alloc
+    lines = sk_split_lines(&ctx_mcp_tools(c))
+    i = 0
+    while i < sk_sl_len(&lines)
+        ln = sk_sl_get(&lines, i)
+        if str_len(sk_trim(&ln)) > 0
+            d = json_parse(&ln)
+            if json_ok(&d) != 0
+                r = json_root(&d)
+                if str_eq(&json_get_str(&d, r, &"name"), name) != 0
+                    return json_get_str(&d, r, &"server") + mcp_tab() + json_get_str(&d, r, &"tool")
+        i = i + 1
+    ""
+
+fn mcp_server_of(c: &Ctx, name: &String) -> String ! alloc
+    info = mcp_find(c, name)
+    if str_len(&info) == 0
+        return ""
+    sk_sl_get(&sk_split_char(&info, 9), 0).dup()
+
+fn mcp_text_content(d: &JsonDoc, r: Int) -> String ! alloc
+    out = ""
+    cont = json_get(d, r, &"content")
+    if cont >= 0
+        if json_is_array(d, cont) != 0
+            k = json_first(d, cont)
+            while k >= 0
+                ty = json_get_str(d, k, &"type")
+                if str_eq(&ty, "text") != 0
+                    out = out + json_get_str(d, k, &"text")
+                elsif str_eq(&ty, "image") != 0
+                    out = out + "[imagen]"
+                elsif str_eq(&ty, "resource") != 0
+                    out = out + "[recurso]"
+                else
+                    out = out + "[" + ty + "]"
+                k = json_next(d, k)
+    if str_len(&out) == 0
+        out = json_dump(d, r)
+    out
+
+fn mcp_call(c: &mut Ctx, name: &String, args_text: &String) -> ToolResult ! io, alloc
+    info = mcp_find(c, name)
+    if str_len(&info) == 0
+        return tr_err(&("Unknown MCP tool '" + name + "'"))
+    parts = sk_split_char(&info, 9)
+    server = sk_sl_get(&parts, 0).dup()
+    tool = sk_sl_get(&parts, 1).dup()
+    args = args_text.dup()
+    if str_len(sk_trim(&args)) == 0
+        args = "{}"
+    id = ctx_mcp_next(c)
+    params = jb_obj(&(jb_kv(&"name", &json_quote(&tool)) + "," + jb_kv(&"arguments", &args)))
+    rep = mcp_request(c, &server, id, &"tools/call", &params)
+    if rep.ok == 0
+        return tr_err(&(rep.body))
+    d = json_parse(&rep.body)
+    if json_ok(&d) == 0
+        return tr_err(&("MCP tool '" + name + "' returned invalid JSON"))
+    r = json_root(&d)
+    failed = 0
+    en = json_get(&d, r, &"isError")
+    if en >= 0
+        if json_bool(&d, en) != 0
+            failed = 1
+    out = mcp_text_content(&d, r)
+    if str_len(&out) > 60000
+        out = sk_truncate_middle(&out, 60000)
+    tr_new(failed, &out, &("mcp " + server + "/" + tool))
+
+# ---------------------------------------------------------------- editar la configuración
+
+fn mcp_cfg_load_doc() -> JsonDoc ! io, alloc
+    raw = fsx_read_text(&mcp_cfg_path())
+    if str_len(sk_trim(&raw)) == 0
+        return json_parse(&"{}")
+    json_parse(&raw)
+
+fn mcp_rebuild_server(d: &JsonDoc, node: Int, server: &String, node_json: &String) -> String ! alloc
+    parts = sk_sl_new()
+    if node >= 0
+        if json_is_object(d, node) != 0
+            k = json_first(d, node)
+            while k >= 0
+                key = json_key(d, k).dup()
+                if str_eq(&key, server) == 0
+                    x = sk_sl_push(&mut parts, jb_kv(&key, &json_dump(d, k)))
+                k = json_next(d, k)
+    if str_len(node_json) > 0
+        x = sk_sl_push(&mut parts, jb_kv(server, node_json))
+    jb_obj(&jb_join(&parts))
+
+fn mcp_cfg_set(server: &String, node_json: &String) -> Int ! io, alloc
+    d = mcp_cfg_load_doc()
+    if json_ok(&d) == 0
+        return 0 - 1
+    root = json_root(&d)
+    if json_is_object(&d, root) == 0
+        return 0 - 1
+    top = sk_sl_new()
+    mcp_obj = ""
+    seen = 0
+    k = json_first(&d, root)
+    while k >= 0
+        key = json_key(&d, k).dup()
+        if str_eq(&key, "mcp") != 0
+            seen = 1
+            mcp_obj = mcp_rebuild_server(&d, k, server, node_json)
+        else
+            x = sk_sl_push(&mut top, jb_kv(&key, &json_dump(&d, k)))
+        k = json_next(&d, k)
+    if seen == 0
+        mcp_obj = mcp_rebuild_server(&d, 0 - 1, server, node_json)
+    x = sk_sl_push(&mut top, jb_kv(&"mcp", &mcp_obj))
+    fsx_write(&mcp_cfg_path(), &(jb_obj(&jb_join(&top)) + char_to_str(10)))
+
+fn mcp_args_json(args: &List[String]) -> String ! alloc
+    items = sk_sl_new()
+    i = 0
+    while i < sk_sl_len(args)
+        x = sk_sl_push(&mut items, json_quote(sk_sl_get(args, i)))
+        i = i + 1
+    jb_arr(&jb_join(&items))
+
+fn mcp_cfg_add_stdio(name: &String, cmd: &String, args: &List[String]) -> Int ! io, alloc
+    node = jb_obj(&(jb_kv(&"command", &json_quote(cmd)) + "," + jb_kv(&"args", &mcp_args_json(args))))
+    mcp_cfg_set(name, &node)
+
+fn mcp_cfg_add_http(name: &String, url: &String) -> Int ! io, alloc
+    node = jb_obj(&(jb_kv(&"url", &json_quote(url))))
+    mcp_cfg_set(name, &node)
+
+fn mcp_cfg_remove(name: &String) -> Int ! io, alloc
+    mcp_cfg_set(name, &"")
+
+# Texto de `supercoder mcp list`.
+fn mcp_list_text(c: &Cfg) -> String ! alloc
+    out = ""
+    d = cfg_doc(c)
+    m = json_get(&d, json_root(&d), &"mcp")
+    if m >= 0
+        if json_is_object(&d, m) != 0
+            k = json_first(&d, m)
+            while k >= 0
+                name = json_key(&d, k).dup()
+                url = json_get_str(&d, k, &"url")
+                if str_len(&url) > 0
+                    out = out + name + "  http  " + url + char_to_str(10)
+                else
+                    cmd = json_get_str(&d, k, &"command")
+                    args = mcp_args_list(&d, k)
+                    out = out + name + "  stdio  " + cmd + " " + sk_join(&args, &" ") + char_to_str(10)
+                k = json_next(&d, k)
+    out

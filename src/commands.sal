@@ -1,0 +1,165 @@
+# Comandos propios: .agents/commands/NOMBRE.md, .supercoder/commands, .opencode/commands
+# y .claude/commands (también bajo $HOME). Se invocan en la TUI con /NOMBRE [argumentos].
+#
+# El frontmatter admite:
+#   description: qué hace (se muestra en la ayuda y al completar)
+#   agent:       agente que ejecuta el comando
+#   model:       modelo para ese turno
+# En el cuerpo, `$ARGUMENTS` se sustituye por el texto tras el comando (si no aparece, se
+# añade al final) y cada línea que empieza por `!` se ejecuta y se reemplaza por su salida.
+
+import "io/io.sal"
+import "salkit/fsx.sal"
+import "salkit/strbuf.sal"
+import "salkit/frontmatter.sal"
+import "salkit/proc.sal"
+import "src/util.sal"
+
+struct Command
+    found: Int
+    name: String
+    desc: String
+    agent: String
+    model: String
+    body: String
+    path: String
+
+fn cmd_new(name: &String, desc: &String, agent: &String, model: &String, body: &String, path: &String) -> Command ! alloc
+    Command(1, name.dup(), desc.dup(), agent.dup(), model.dup(), body.dup(), path.dup())
+
+fn cmd_found(c: &Command) -> Int
+    c.found
+
+fn cmd_name(c: &Command) -> String ! alloc
+    c.name.dup()
+
+fn cmd_desc(c: &Command) -> String ! alloc
+    c.desc.dup()
+
+fn cmd_agent(c: &Command) -> String ! alloc
+    c.agent.dup()
+
+fn cmd_model(c: &Command) -> String ! alloc
+    c.model.dup()
+
+fn cmd_body(c: &Command) -> String ! alloc
+    c.body.dup()
+
+fn cmd_path(c: &Command) -> String ! alloc
+    c.path.dup()
+
+fn commands_dirs() -> List[String] ! io, alloc
+    sl = sk_sl_new()
+    x = sk_sl_push(&mut sl, ".agents/commands")
+    x = sk_sl_push(&mut sl, ".supercoder/commands")
+    x = sk_sl_push(&mut sl, ".opencode/commands")
+    x = sk_sl_push(&mut sl, ".claude/commands")
+    home = home_dir()
+    if str_len(home) > 0
+        y = sk_sl_push(&mut sl, home + "/.agents/commands")
+        y = sk_sl_push(&mut sl, home + "/.supercoder/commands")
+        y = sk_sl_push(&mut sl, home + "/.claude/commands")
+    sl
+
+fn commands_scan() -> List[Command] ! io, alloc
+    out = List.new[Command]()
+    seen = sk_sl_new()
+    dirs = commands_dirs()
+    di = 0
+    while di < sk_sl_len(&dirs)
+        dir = sk_sl_get(&dirs, di)
+        names = fsx_list_dir(&dir)
+        i = 0
+        while i < sk_sl_len(&names)
+            nm = sk_sl_get(&names, i)
+            if sk_ends_with(nm, &".md") != 0
+                name = str_slice(nm, 0, str_len(nm) - 3)
+                if str_len(name) > 0
+                    if sk_sl_contains(&seen, &name) == 0
+                        x = sk_sl_push(&mut seen, name)
+                        file = dir + "/" + nm
+                        fm = fm_parse(&fsx_read_text_max(&file, 200000))
+                        desc = sk_replace_all(&sk_trim(&fm_get(&fm, &"description")), &char_to_str(10), &" ")
+                        agent = sk_trim(&fm_get(&fm, &"agent"))
+                        model = sk_trim(&fm_get(&fm, &"model"))
+                        c = cmd_new(&name, &desc, &agent, &model, &sk_trim(fm_body(&fm)), &file)
+                        y = out.push(c)
+            i = i + 1
+        di = di + 1
+    out
+
+# Comando llamado `name` (sin la barra), o uno sin `found`.
+fn command_find(name: &String) -> Command ! io, alloc
+    if str_len(name) == 0
+        return Command(0, "", "", "", "", "", "")
+    all = commands_scan()
+    i = 0
+    while i < all.len()
+        c = all.get(i)
+        if str_eq(&c.name, name) != 0
+            return cmd_new(&c.name, &c.desc, &c.agent, &c.model, &c.body, &c.path)
+        i = i + 1
+    Command(0, "", "", "", "", "", "")
+
+# Nombre del comando en una línea "/nombre args"; "" si no es un comando.
+fn command_token(line: &String) -> String ! alloc
+    n = str_len(line)
+    if n < 2
+        return ""
+    if str_char(line, 0) != 47
+        return ""
+    i = 1
+    while i < n
+        if str_char(line, i) == 32
+            return str_slice(line, 1, i)
+        i = i + 1
+    str_slice(line, 1, n)
+
+# Argumentos que siguen al nombre del comando (sin espacios sobrantes).
+fn command_args(line: &String) -> String ! alloc
+    n = str_len(line)
+    i = 0
+    while i < n
+        if str_char(line, i) == 32
+            return sk_trim(&str_slice(line, i + 1, n))
+        i = i + 1
+    ""
+
+# Cuerpo del comando con $ARGUMENTS sustituido y las líneas `!comando` ejecutadas.
+fn command_expand(c: &Command, args: &String, shell: &String) -> String ! io, alloc
+    body = cmd_body(c)
+    lines = sk_split_lines(&body)
+    has_args = sk_contains(&body, &"$ARGUMENTS")
+    nl = char_to_str(10)
+    out = ""
+    i = 0
+    while i < sk_sl_len(&lines)
+        ln = sk_sl_get(&lines, i)
+        t = sk_trim(&ln)
+        if sk_starts_with(&t, &"!") != 0
+            script = str_slice(&t, 1, str_len(&t))
+            r = proc_sh(shell, &script, &cwd_path(), 60000, 20000)
+            out = out + sk_trim(proc_output(&r)) + nl
+        else
+            out = out + sk_replace_all(&ln, &"$ARGUMENTS", args) + nl
+        i = i + 1
+    if has_args == 0
+        if str_len(sk_trim(args)) > 0
+            out = out + nl + args
+    sk_trim(&out)
+
+# Texto de la lista de comandos (para la ayuda de la TUI).
+fn commands_text() -> String ! io, alloc
+    all = commands_scan()
+    out = ""
+    i = 0
+    while i < all.len()
+        c = all.get(i)
+        out = out + "· /" + c.name
+        if str_len(&c.desc) > 0
+            out = out + "  " + c.desc
+        out = out + char_to_str(10)
+        i = i + 1
+    if str_len(&out) == 0
+        out = "· no hay comandos propios (.agents/commands/*.md)"
+    sk_trim(&out)

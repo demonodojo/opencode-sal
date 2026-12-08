@@ -1,0 +1,106 @@
+# Formateador tras editar: `"formatter"` en supercoder.json asocia un glob con un comando.
+#
+#   "formatter": { "*.sal": "sal fmt {file}", "*.ts": "npx prettier --write {file}" }
+#
+# `{file}` se sustituye por la ruta absoluta entre comillas; sin él, la ruta se añade al final.
+# Un fallo del formateador no deshace la edición: se informa al modelo en el resultado.
+
+import "io/io.sal"
+import "salkit/json.sal"
+import "salkit/strbuf.sal"
+import "salkit/proc.sal"
+import "src/agent/ctx.sal"
+import "src/config.sal"
+import "src/util.sal"
+
+# Casa `pat` con `s` (* = cualquier texto, ? = un carácter).
+fn fmt_wild(pat: &String, s: &String) -> Int
+    np = str_len(pat)
+    ns = str_len(s)
+    p = 0
+    i = 0
+    star = 0 - 1
+    mark = 0
+    ok = 1
+    done = 0
+    while done == 0
+        if i >= ns
+            done = 1
+        else
+            adv = 0
+            if p < np
+                pc = str_char(pat, p)
+                if pc == 42
+                    star = p
+                    mark = i
+                    p = p + 1
+                    adv = 1
+                elsif pc == 63
+                    p = p + 1
+                    i = i + 1
+                    adv = 1
+                elsif pc == str_char(s, i)
+                    p = p + 1
+                    i = i + 1
+                    adv = 1
+            if adv == 0
+                if star >= 0
+                    mark = mark + 1
+                    i = mark
+                    p = star + 1
+                else
+                    ok = 0
+                    done = 1
+    if ok == 0
+        return 0
+    while p < np
+        if str_char(pat, p) != 42
+            return 0
+        p = p + 1
+    1
+
+# Comando del formateador para `path` (el primer glob que casa), o "".
+fn fmt_command(c: &Ctx, path: &String) -> String ! io, alloc
+    cfg = ctx_cfg(c)
+    d = cfg_doc(cfg)
+    f = json_get(&d, json_root(&d), &"formatter")
+    if f < 0
+        return ""
+    if json_is_object(&d, f) == 0
+        return ""
+    base = path_basename(path)
+    k = json_first(&d, f)
+    while k >= 0
+        if json_is_string(&d, k) != 0
+            if fmt_wild(json_key(&d, k), &base) != 0
+                return json_str(&d, k).dup()
+            if fmt_wild(json_key(&d, k), path) != 0
+                return json_str(&d, k).dup()
+        k = json_next(&d, k)
+    ""
+
+# Comillas de shell simples.
+fn fmt_quote(s: &String) -> String ! alloc
+    "'" + sk_join(&sk_split_char(&s, 39), &"'\\''") + "'"
+
+# Ejecuta el formateador del fichero. "" si no hay o fue bien; si falla, el aviso para el modelo.
+fn fmt_apply(c: &Ctx, path: &String) -> String ! io, alloc
+    cmd = fmt_command(c, path)
+    if str_len(sk_trim(&cmd)) == 0
+        return ""
+    abs = path_abs(path)
+    script = cmd.dup()
+    if sk_contains(&script, &"{file}") != 0
+        script = sk_replace_all(&script, &"{file}", &fmt_quote(&abs))
+    else
+        script = script + " " + fmt_quote(&abs)
+    r = proc_sh(&ctx_shell(c), &script, &cwd_path(), 60000, 20000)
+    if proc_exit(&r) == 0
+        return ""
+    out = sk_trim(proc_output(&r))
+    if str_len(&out) > 4000
+        out = sk_truncate_middle(&out, 4000)
+    msg = "aviso: el formateador falló para " + abs
+    if str_len(&out) > 0
+        msg = msg + ":" + char_to_str(10) + out
+    msg

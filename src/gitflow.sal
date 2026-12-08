@@ -1,0 +1,165 @@
+# Flujo git: resumen del diff pendiente, revisión con el agente `plan` y commit con mensaje
+# generado por el modelo (`supercoder commit`).
+#
+# `git_diff_text` incluye el estado y el diff de lo preparado y de lo no preparado, acotado.
+# `git_commit` añade todo (`git add -A`) y crea un commit con el mensaje generado; nunca hace push.
+
+import "io/io.sal"
+import "salkit/json.sal"
+import "salkit/strbuf.sal"
+import "salkit/proc.sal"
+import "src/agent/ctx.sal"
+import "src/agent/messages.sal"
+import "src/config.sal"
+import "src/provider/openai.sal"
+import "src/tools/common.sal"
+import "src/util.sal"
+
+fn git_proc(args: &List[String], timeout_ms: Int) -> ProcResult ! io, alloc
+    proc_run(&"git", args, &cwd_path(), timeout_ms, 400000)
+
+fn git_args(cmd: &String) -> List[String] ! alloc
+    out = sk_sl_new()
+    x = sk_sl_push(&mut out, "git")
+    x = sk_sl_push(&mut out, "--no-pager")
+    x = sk_sl_push(&mut out, cmd.dup())
+    out
+
+fn git_status_text() -> String ! io, alloc
+    args = sk_sl_new()
+    x = sk_sl_push(&mut args, "git")
+    x = sk_sl_push(&mut args, "--no-pager")
+    x = sk_sl_push(&mut args, "status")
+    x = sk_sl_push(&mut args, "--short")
+    r = git_proc(&args, 20000)
+    sk_trim(proc_output(&r))
+
+fn git_diff_raw(limit: Int) -> String ! io, alloc
+    out = ""
+    tracked = git_proc(&git_args(&"diff"), 30000)
+    out = out + proc_output(&tracked)
+    args2 = sk_sl_new()
+    x = sk_sl_push(&mut args2, "git")
+    x = sk_sl_push(&mut args2, "--no-pager")
+    x = sk_sl_push(&mut args2, "diff")
+    x = sk_sl_push(&mut args2, "--cached")
+    cached = git_proc(&args2, 30000)
+    if str_len(proc_output(&cached)) > 0
+        out = out + char_to_str(10) + proc_output(&cached)
+    if str_len(&out) > limit
+        out = sk_truncate_middle(&out, limit)
+    out
+
+# Estado + diff pendiente (acotado a `limit` caracteres), o "" si no hay cambios.
+fn git_diff_text(limit: Int) -> String ! io, alloc
+    status = git_status_text()
+    if str_len(&status) == 0
+        return ""
+    out = status
+    diff = git_diff_raw(limit)
+    if str_len(&diff) > 0
+        out = out + char_to_str(10) + char_to_str(10) + diff
+    if str_len(&out) > limit
+        out = sk_truncate_middle(&out, limit)
+    out
+
+fn git_has_changes() -> Int ! io, alloc
+    status = git_status_text()
+    if str_len(&status) > 0
+        return 1
+    0
+
+# Limpia la respuesta del modelo: sin vallas de código ni prefijos habituales.
+fn git_clean_message(raw: &String) -> String ! alloc
+    msg = sk_trim(raw)
+    msg = sk_replace_all(&msg, &("```" + "text"), &"")
+    msg = sk_replace_all(&msg, &("```" + "markdown"), &"")
+    msg = sk_replace_all(&msg, &("```"), &"")
+    msg = sk_trim(&msg)
+    lines = sk_split_lines(&msg)
+    out = ""
+    i = 0
+    while i < sk_sl_len(&lines)
+        ln = sk_trim(sk_sl_get(&lines, i))
+        low = sk_lower(&ln)
+        skip = 0
+        if str_len(&ln) == 0
+            if str_len(&out) > 0
+                out = out + char_to_str(10)
+            skip = 1
+        if sk_starts_with(&low, &"commit message:") != 0
+            skip = 1
+        if skip == 0
+            out = out + ln + char_to_str(10)
+        i = i + 1
+    out = sk_trim(&out)
+    if str_len(&out) > 2000
+        out = str_slice(&out, 0, 2000)
+    out
+
+fn git_message_prompt(diff: &String) -> String ! alloc
+    "Write a git commit message for the changes below. Follow the style of the repository: a short imperative summary line (at most 72 characters), then, if it helps, a blank line and one or two sentences explaining why the change was made. Reply with the message only, no code fences and no preamble." + char_to_str(10) + char_to_str(10) + "--- git status and diff ---" + char_to_str(10) + diff
+
+# Mensaje generado con el modelo ("" si no se pudo).
+fn git_generate_message(c: &mut Ctx, diff: &String) -> String ! io, alloc
+    saved_msgs = ctx_msgs(c).clone()
+    saved_sys = ctx_system(c)
+    saved_tools = ctx_tools(c)
+    msgs = List.new[String]()
+    x = msgs.push(msg_user(&git_message_prompt(diff)))
+    x = ctx_set_msgs(c, msgs)
+    x = ctx_set_system(c, &"You write concise, accurate git commit messages for code changes.")
+    x = ctx_set_tools(c, &"[]")
+    r = oai_chat_plain(c)
+    x = ctx_set_msgs(c, saved_msgs)
+    x = ctx_set_system(c, &saved_sys)
+    x = ctx_set_tools(c, &saved_tools)
+    if pr_ok(&r) == 0
+        return ""
+    x = ctx_add_tokens(c, pr_in(&r), pr_out(&r))
+    git_clean_message(&pr_text(&r))
+
+# `supercoder commit [--model M]`: añade todo y crea el commit. Devuelve el código de salida.
+fn git_commit(model_flag: &String) -> Int ! io, alloc
+    status = git_status_text()
+    if str_len(&status) == 0
+        w = Fd.new(1).write_str(&("nada que commitear" + char_to_str(10)))
+        return 0
+    diff = git_diff_text(16000)
+    c = ctx_new()
+    cfg = cfg_load()
+    x = ctx_set_cfg(&mut c, cfg)
+    model = cfg_model_for(ctx_cfg(&c), &model_flag)
+    x = ctx_set_model(&mut c, &model)
+    sh = cfg_shell(ctx_cfg(&c))
+    x = ctx_set_shell(&mut c, &sh)
+    x = ctx_set_msgs(&mut c, sk_sl_new())
+    x = ctx_set_out(&mut c, 0)
+    if cfg_is_claude(ctx_cfg(&c), &model) != 0
+        w = Fd.new(2).write_str(&("supercoder commit no usa `claude -p`; elige un modelo HTTP con --model" + char_to_str(10)))
+        return 1
+    msg = git_generate_message(&mut c, &diff)
+    if str_len(&msg) == 0
+        w = Fd.new(2).write_str(&("no se pudo generar el mensaje de commit" + char_to_str(10)))
+        return 1
+    w = Fd.new(1).write_str(&("· mensaje:" + char_to_str(10) + msg + char_to_str(10)))
+    add = sk_sl_new()
+    x = sk_sl_push(&mut add, "git")
+    x = sk_sl_push(&mut add, "add")
+    x = sk_sl_push(&mut add, "-A")
+    ra = git_proc(&add, 60000)
+    if proc_exit(&ra) != 0
+        w2 = Fd.new(2).write_str(&("git add falló: " + sk_trim(proc_output(&ra)) + char_to_str(10)))
+        return 1
+    commit = sk_sl_new()
+    x = sk_sl_push(&mut commit, "git")
+    x = sk_sl_push(&mut commit, "commit")
+    x = sk_sl_push(&mut commit, "-m")
+    x = sk_sl_push(&mut commit, msg.dup())
+    rc = git_proc(&commit, 60000)
+    out = sk_trim(proc_output(&rc))
+    if proc_exit(&rc) != 0
+        w3 = Fd.new(2).write_str(&(out + char_to_str(10)))
+        return 1
+    w4 = Fd.new(1).write_str(&(out + char_to_str(10)))
+    0

@@ -26,15 +26,18 @@ soso-pkg instalar supercoder-sal
 
 ## Comandos
 
-- `supercoder` — TUI (logo, sesión y compositor, como OpenCode); `exit`/`quit`/EOF para salir; el primer Ctrl-C cancela el turno en marcha (o pide confirmación si la TUI está parada) y el segundo sale. Ctrl-V pega una imagen del portapapeles (se ve como `[Image]` y el retroceso quita la última); sin portapapeles gráfico (soso), escribe o pega la ruta de la imagen y pulsa Intro, o menciónala con `@ruta` en el mensaje. Las flechas ↑/↓ recorren los mensajes ya enviados y PgUp/PgDn el historial de la pantalla. El compositor muestra una ayuda cuando está vacío; Ctrl-U borra la línea y Ctrl-W la palabra anterior. Lo que escribes mientras el agente trabaja se ve en el compositor (las flechas no se cuelan como texto) y pasa al siguiente mensaje. Cada turno corre en un proceso `supercoder run` aparte y los permisos se preguntan en línea (`[s]i / [a]siempre / [N]o`). La TUI reanuda al arrancar la última sesión (o la de `--session ID`); `/new` empieza otra, `/sessions` las lista y `/sessions N` cambia, `/undo` y `/redo` revierten o restauran el último turno, y `/compact` e `/init` resumen el historial y crean `AGENTS.md`. La barra superior muestra los tokens acumulados y el porcentaje de contexto usado.
+- `supercoder` — TUI (logo, sesión y compositor, como OpenCode); `exit`/`quit`/EOF para salir; el primer Ctrl-C cancela el turno en marcha (o pide confirmación si la TUI está parada) y el segundo sale. Ctrl-V pega una imagen del portapapeles (se ve como `[Image]` y el retroceso quita la última); sin portapapeles gráfico (soso), escribe o pega la ruta de la imagen y pulsa Intro, o menciónala con `@ruta` en el mensaje. Las flechas ↑/↓ recorren los mensajes ya enviados y PgUp/PgDn el historial de la pantalla. El compositor muestra una ayuda cuando está vacío; Ctrl-U borra la línea y Ctrl-W la palabra anterior. Lo que escribes mientras el agente trabaja se ve en el compositor (las flechas no se cuelan como texto) y pasa al siguiente mensaje. Cada turno corre en un proceso `supercoder run` aparte y los permisos se preguntan en línea (`[s]i / [a]siempre / [N]o`). La TUI reanuda al arrancar la última sesión (o la de `--session ID`); `/new` empieza otra, `/sessions` las lista y `/sessions N` cambia, `/undo` y `/redo` revierten o restauran el último turno, `/compact` e `/init` resumen el historial y crean `AGENTS.md`, `/comandos` lista los comandos propios y `/NOMBRE [args]` ejecuta uno, `/diff` muestra el diff de git y `/review` lo revisa con el agente plan. La barra superior muestra los tokens acumulados y el porcentaje de contexto usado.
 - `supercoder --version` (0.5.0)
 - `supercoder run [opciones] <prompt>` — agente de código con herramientas, historial real, permisos, subagentes e imágenes (ver abajo)
-- `supercoder session list` — sesiones guardadas
+- `supercoder session list | export ID [--out RUTA] | import RUTA [--session ID] | delete ID` — sesiones guardadas, exportación a Markdown e importación
+- `supercoder diff` — estado y diff pendiente de git
+- `supercoder commit [--model MODELO]` — añade todo y crea un commit con un mensaje generado (no hace push)
 - `supercoder undo|redo [--session ID]` — deshace o rehace las escrituras del último turno
 - `supercoder compact [--session ID]` — resume el historial a mano
 - `supercoder init` — crea `AGENTS.md` con los comandos de build y test detectados
 - `supercoder agents` — agentes disponibles
 - `supercoder skills` — skills descubiertos (proyecto y usuario)
+- `supercoder mcp list | add NOMBRE COMANDO [ARGS...] | add NOMBRE --url URL | remove NOMBRE` — servidores MCP en la configuración del proyecto
 - `supercoder tool NOMBRE JSON [--yes]` — ejecuta una herramienta sin modelo (depuración)
 - `soso-improve-sal campana <dir>` — coordinador (captura, diez pasos, validación); lanza `supercoder run --format json --yes`
 - `supercoder reinstalar` — reinstala vía `soso-pkg` (borrador)
@@ -58,7 +61,7 @@ El historial completo se guarda en `$SUPERCODER_HOME/sessions/<id>/messages.json
 
 ### Herramientas
 
-`read` (líneas numeradas, directorios, imágenes; si el fichero no existe sugiere nombres parecidos), `write`, `edit` (texto exacto, tolera la sangría y los finales CRLF, `replaceAll`; devuelve un fragmento del resultado y, si falla, dónde aparece la primera línea), `multiedit` (varias sustituciones atómicas en un fichero), `list`, `glob`, `grep` (regex o literal, `include`, `ignoreCase`, `context`), `bash` (timeout, salida recortada; un proceso en segundo plano no bloquea la orden), `todowrite`/`todoread`, `skill`, `memory` y `task` (subagentes). Los esquemas JSON se envían al modelo y los argumentos se validan; los errores vuelven al modelo para que corrija.
+`read` (líneas numeradas, directorios, imágenes; si el fichero no existe sugiere nombres parecidos), `write`, `edit` (texto exacto, tolera la sangría y los finales CRLF, `replaceAll`; devuelve un fragmento del resultado y, si falla, dónde aparece la primera línea), `multiedit` (varias sustituciones atómicas en un fichero), `list`, `glob`, `grep` (regex o literal, `include`, `ignoreCase`, `context`), `bash` (timeout, salida recortada; un proceso en segundo plano no bloquea la orden), `todowrite`/`todoread`, `skill`, `memory`, `webfetch` (URL → texto, con caché), `websearch` (si hay proveedor configurado) y `task` (subagentes). Los esquemas JSON se envían al modelo y los argumentos se validan; los errores vuelven al modelo para que corrija.
 
 ### Instrucciones del proyecto
 
@@ -72,6 +75,70 @@ Un skill es una carpeta con un `SKILL.md` (frontmatter `name`, `description`, y 
 2. el directorio del usuario: `~/.agents/skills`, `~/.supercoder/skills`, `~/.config/opencode/skills`, `~/.claude/skills` (se siguen los enlaces simbólicos).
 
 El prompt de sistema lista cada skill con su descripción (recortada) y el modelo lo carga con la herramienta `skill` antes de empezar la tarea: recibe el cuerpo, el directorio base y los ficheros que lo acompañan, que puede leer sin pedir permiso. El usuario también puede invocar uno escribiendo `/nombre argumentos` al principio del prompt (`$ARGUMENTS` se sustituye en el cuerpo). `supercoder skills` los lista; las reglas `permission.skill` permiten `allow`/`ask`/`deny` por nombre.
+
+### Servidores MCP
+
+`"mcp"` en `supercoder.json` declara servidores [MCP](https://modelcontextprotocol.io):
+
+```json
+{
+  "mcp": {
+    "fs": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
+            "env": { "API_KEY": "..." }, "timeout_ms": 30000 },
+    "docs": { "url": "http://127.0.0.1:8765/mcp", "headers": { "Authorization": "Bearer ..." } }
+  }
+}
+```
+
+Los servidores `command` hablan JSON-RPC por stdio (se lanzan al empezar el turno y se cierran al terminar); los de `url` usan Streamable HTTP, con `Mcp-Session-Id` y cabeceras propias. Tras `initialize` y `tools/list`, cada herramienta se ofrece al modelo como `servidor_herramienta` (minúsculas; lo que no sea letra, dígito o `_` pasa a `_`), con su esquema y su descripción. `supercoder mcp add` escribe en `.supercoder/supercoder.json` (o `supercoder.json`) y `remove` la quita; las reglas `permission.mcp.<servidor>` deciden `allow`/`ask`/`deny` por servidor.
+
+### Comandos propios
+
+Un fichero `NOMBRE.md` en `.agents/commands`, `.supercoder/commands`, `.opencode/commands` o `.claude/commands` (también bajo `$HOME`) define `/NOMBRE` en la TUI. El frontmatter admite `description`, `agent` y `model`; en el cuerpo, `$ARGUMENTS` se sustituye por el texto que sigue al comando (si no aparece, se añade al final) y cada línea que empieza por `!` se ejecuta con el shell del proyecto y se reemplaza por su salida. Tab completa los nombres y `/comandos` los lista.
+
+### Hooks
+
+`"hooks"` asocia eventos con un comando (o una lista): `session.start`, `tool.before`, `tool.after`, `edit.after` y `stop`. Cada hook recibe un objeto JSON por stdin (`event`, `session`, `tool`, `input`, `output`, `cwd`…). Si un `tool.before` sale con código 2, la herramienta no se ejecuta y su salida vuelve al modelo como motivo; la salida del resto de hooks se añade al resultado de la herramienta.
+
+```json
+{ "hooks": { "tool.before": "python3 .agents/hooks/check.py", "stop": ["say listo"] } }
+```
+
+### Formateador tras editar
+
+`"formatter"` asocia un glob con un comando; tras `write`, `edit` o `multiedit` se ejecuta el primero que casa (en el orden del fichero) con `{file}` sustituido por la ruta absoluta. Un fallo no deshace la edición: se informa al modelo en el resultado.
+
+```json
+{ "formatter": { "*.sal": "sal fmt {file}", "*.ts": "npx prettier --write {file}" } }
+```
+
+### Diagnósticos tras editar
+
+`"diagnostics"` asocia un glob con un comando de comprobación:
+
+```json
+{ "diagnostics": { "*.ts": "tsc --noEmit", "*.py": "ruff check {file}", "*.rs": "cargo check --message-format short" } }
+```
+
+Tras `write`, `edit` o `multiedit` se ejecuta el primer comando que casa (con `{file}` sustituido por la ruta absoluta). Solo se devuelven al modelo las líneas que mencionan ese fichero, o un extracto corto si el comando falla sin nombrarlo; el resultado se corta a 2 KB y un fallo no deshace la edición. Se ejecuta después del formateador y antes del hook `edit.after`.
+
+### Web
+
+`webfetch` descarga una URL http/https con `curl` y la convierte a texto (quita scripts, estilos y etiquetas, decodifica entidades). Las respuestas se cachean 10 minutos en `$SUPERCODER_HOME/webcache`. `websearch` consulta el proveedor configurado:
+
+```json
+{ "websearch": { "provider": "searxng", "url": "http://127.0.0.1:8888", "max_results": 5 } }
+```
+
+También `"provider": "brave"` (token en `token` o `token_env`, cabecera `X-Subscription-Token`) y `"provider": "tavily"` (`token`/`token_env`). Sin proveedor configurado, la herramienta no se ofrece al modelo. Las reglas `permission.webfetch` y `permission.websearch` permiten restringirlas.
+
+### Git
+
+`/diff` en la TUI (o `supercoder diff`) muestra el estado y el diff pendiente, acotado. `/review` manda ese diff al agente `plan` para que señale errores y riesgos sin tocar nada. `supercoder commit` pide al modelo un mensaje con el estilo del repositorio, hace `git add -A` y crea el commit; nunca hace push.
+
+### Exportar e importar sesiones
+
+`supercoder session export ID` escribe un Markdown con la conversación (las herramientas plegadas en `<details>`) y, al final, un bloque `<!--sc-json ... -->` con los mensajes originales. `supercoder session import RUTA [--session ID]` recupera ese bloque (o, si falta, las secciones `## Usuario`/`## Asistente`) y `supercoder session delete ID` borra la carpeta de la sesión.
 
 ### Memoria de usuario
 

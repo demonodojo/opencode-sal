@@ -31,14 +31,14 @@ Ya cubierto y no requiere trabajo:
 
 ### B. Paridad con los líderes
 
-- [ ] **B1. MCP ausente.** Sin servidores stdio/HTTP, sin `mcp list/add`, sin permisos por servidor.
+- [x] **B1. MCP ausente.** Sin servidores stdio/HTTP, sin `mcp list/add`, sin permisos por servidor.
 - [ ] **B2. Diagnósticos.** Nada equivalente a LSP ni a errores de lint/tipos devueltos tras editar.
-- [ ] **B3. `webfetch` / `websearch`.** Sin acceso a documentación ni búsqueda web.
-- [ ] **B4. Comandos propios.** Sin `.agents/commands/*.md` ni `/init`, `/compact`, `/new`, `/sessions`, `/diff`, `/review`, `/editor`.
-- [ ] **B5. Hooks.** Sin eventos de ciclo de vida (session start/stop, pre/post tool, pre-commit).
+- [x] **B3. `webfetch` / `websearch`.** Sin acceso a documentación ni búsqueda web.
+- [ ] **B4. Comandos propios.** Sin `.agents/commands/*.md` ni `/init`, `/compact`, `/new`, `/sessions`, `/diff`, `/review`, `/editor`. Hechos los comandos propios y `/init`, `/compact`, `/new`, `/sessions`, `/diff` y `/review`; falta `/editor`.
+- [x] **B5. Hooks.** Sin eventos de ciclo de vida (session start/stop, pre/post tool, pre-commit).
 - [ ] **B6. Sandbox.** Solo permisos por herramienta; `bash` corre con todos los permisos del usuario.
-- [ ] **B7. Flujo git.** Sin `/diff`, `/review` ni commit generado.
-- [ ] **B8. Formateo tras editar.** El fichero queda como lo escribió el modelo.
+- [x] **B7. Flujo git.** Sin `/diff`, `/review` ni commit generado.
+- [x] **B8. Formateo tras editar.** El fichero queda como lo escribió el modelo.
 
 ### C. Diferenciadores y escala
 
@@ -74,24 +74,24 @@ con `.env` denegado.
 
 ## Fase 2 — Integraciones (2–3 semanas)
 
-- [ ] **2.1 MCP stdio** (L). JSON-RPC por tuberías, `initialize`/`tools/list`/`tools/call`, nombres `servidor_herramienta`, timeout y salida acotada. Reutiliza los pipes de `src/agent/child.sal`. → nuevo `src/mcp.sal`, `src/tools/registry.sal`, `src/config.sal`.
-- [ ] **2.2 MCP HTTP/SSE** (M). Reutiliza `hs_pump` de `salkit/http.sal`; `mcp.timeout` y cabeceras. → `src/mcp.sal`.
-- [ ] **2.3 CLI de MCP** (S). `supercoder mcp list|add|remove` y `permission.mcp.<servidor>`. → `src/main.sal`, `src/perm.sal`.
-- [ ] **2.4 Comandos propios** (M). `.agents/commands/*.md` con `description`, `agent`, `model`, `$ARGUMENTS` y `!comando`; autocompletado con Tab. → nuevo `src/commands.sal`, `src/tui.sal`.
-- [ ] **2.5 Hooks** (M). `session.start`, `tool.before`, `tool.after`, `edit.after`, `stop`: JSON por stdin, exit 2 bloquea, stdout vuelve al modelo. → nuevo `src/hooks.sal`.
-- [ ] **2.6 Formateador tras editar** (S). `formatter` por glob en config; el fallo no rompe la edición, solo se informa. → `src/tools/edit.sal`, `src/tools/write.sal`.
+- [x] **2.1 MCP stdio** (L). JSON-RPC por tuberías, `initialize`/`tools/list`/`tools/call`, nombres `servidor_herramienta`, timeout y salida acotada. Reutiliza los pipes de `src/agent/child.sal`. → nuevo `src/mcp.sal`, `src/tools/registry.sal`, `src/config.sal`.
+- [x] **2.2 MCP HTTP/SSE** (M). Reutiliza `hs_pump` de `salkit/http.sal`; `mcp.timeout` y cabeceras. → `src/mcp.sal`.
+- [x] **2.3 CLI de MCP** (S). `supercoder mcp list|add|remove` y `permission.mcp.<servidor>`. → `src/main.sal`, `src/perm.sal`.
+- [x] **2.4 Comandos propios** (M). `.agents/commands/*.md` con `description`, `agent`, `model`, `$ARGUMENTS` y `!comando`; autocompletado con Tab. → nuevo `src/commands.sal`, `src/tui.sal`.
+- [x] **2.5 Hooks** (M). `session.start`, `tool.before`, `tool.after`, `edit.after`, `stop`: JSON por stdin, exit 2 bloquea, stdout vuelve al modelo. → nuevo `src/hooks.sal`.
+- [x] **2.6 Formateador tras editar** (S). `formatter` por glob en config; el fallo no rompe la edición, solo se informa. → `src/tools/edit.sal`, `src/tools/write.sal`.
 
 Verificación: servidor MCP de prueba en Python (como `tests/mock_llm.py`) y guion que
 llama a una herramienta suya; hooks con exit 2; golden de comandos propios.
 
 ## Fase 3 — Calidad y alcance (2–3 semanas)
 
-- [ ] **3.1 Diagnósticos por comando** (M). `diagnostics` por glob (`tsc --noEmit`, `ruff check`, `cargo check`…), solo ficheros tocados, máx. 2 KB, un reintento. → nuevo `src/diagnostics.sal`.
+- [x] **3.1 Diagnósticos por comando** (M). `diagnostics` por glob (`tsc --noEmit`, `ruff check`, `cargo check`…), solo ficheros tocados, máx. 2 KB, un reintento. → nuevo `src/diagnostics.sal`.
 - [ ] **3.2 Cliente LSP** (L, opcional tras 3.1). JSON-RPC con `publishDiagnostics`, servidores por lenguaje en config. → nuevo `src/lsp.sal`.
-- [ ] **3.3 `webfetch` y `websearch`** (M). HTTP → texto sin JS; búsqueda con proveedor configurable (SearXNG, Brave o Tavily), permisos propios y caché. → nuevo `src/tools/web.sal`.
-- [ ] **3.4 Flujo git** (M). `/diff`, `/review` con el agente `plan` y `supercoder commit` con mensaje generado. → `src/tui.sal`, `src/main.sal`.
+- [x] **3.3 `webfetch` y `websearch`** (M). HTTP → texto sin JS; búsqueda con proveedor configurable (SearXNG, Brave o Tavily), permisos propios y caché. → nuevo `src/tools/web.sal`.
+- [x] **3.4 Flujo git** (M). `/diff`, `/review` con el agente `plan` y `supercoder commit` con mensaje generado. → `src/tui.sal`, `src/main.sal`.
 - [ ] **3.5 Modos y sandbox** (L). `read-only | ask | auto` por sesión y confinamiento opcional (`bwrap` en Linux, guest en soso). → `src/perm.sal`, `src/tools/bash.sal`.
-- [ ] **3.6 Export/import/delete de sesión** (S). Markdown con herramientas plegadas. → `src/session.sal`, `src/main.sal`.
+- [x] **3.6 Export/import/delete de sesión** (S). Markdown con herramientas plegadas. → `src/session.sal`, `src/main.sal`.
 
 Verificación: fixture con un error de tipos que el agente corrige en un turno; `webfetch`
 contra servidor local; PTY de `/review`.
@@ -110,7 +110,7 @@ contra servidor local; PTY de `/review`.
 
 ## Decisiones pendientes
 
-- [ ] **D1. MCP antes que LSP.** Recomendado: MCP primero y diagnósticos por comando (3.1) como atajo.
+- [x] **D1. MCP antes que LSP.** Recomendado: MCP primero y diagnósticos por comando (3.1) como atajo.
 - [ ] **D2. Proveedor de `websearch`.** SearXNG autoalojado, Brave/Tavily, o solo `webfetch` en la Fase 3.
 - [ ] **D3. Alcance del sandbox.** ¿`bwrap` en Linux y confinamiento del guest en soso, o algo multiplataforma desde el inicio?
 - [ ] **D4. Servidor/SDK.** Aplazado hasta que Fases 1–2 estén estables.
@@ -122,8 +122,25 @@ contra servidor local; PTY de `/review`.
 - Los secretos se deniegan también por `grep` (se saltan) y por comandos que imprimen ficheros; `--yes` no salta esta denegación.
 - Pruebas añadidas: `tests/test_fase1.py` (secretos, AGENTS.md jerárquico, doom loop, undo/redo).
 
+## Notas de implementación (Fase 2)
+
+- MCP: los servidores stdio se lanzan al empezar cada turno (también en `supercoder tool`) y se cierran al terminar; las herramientas se llaman `servidor_herramienta` y se ofrecen con su `inputSchema`. `env` se aplica con `sh -c` + `exec` para que matar el servidor no deje huérfanos. HTTP soporta respuestas JSON y SSE, envía `Mcp-Session-Id` y las cabeceras de `headers`.
+- `supercoder mcp add` reescribe la configuración compacta (conserva el resto de claves) en `.supercoder/supercoder.json` si existe, o en `supercoder.json`.
+- Los comandos propios se expanden antes de abrir el turno; `agent` y `model` del frontmatter se pasan a `supercoder run`. Los cambios de la expansión no se guardan en el historial de pantalla (se muestra la invocación).
+- Los hooks se ejecutan con `sh -c` y el JSON por stdin; `tool.before` con código 2 bloquea la llamada y devuelve su salida al modelo. `session.start` y `stop` solo informan con `ev_status`.
+- El formateador se aplica antes del hook `edit.after`, así que el hook ve el fichero ya formateado.
+- Pruebas añadidas: `tests/test_fase2.py` (MCP stdio/HTTP, CLI, hooks, formateador), `tests/test_tui_commands.py` (Tab, `$ARGUMENTS` y `!comando`), `tests/mock_mcp.py`, `tests/mock_mcp_http.py`, `tests/hook_probe.py` y `tests/guiones/mcp_echo.json`.
+
+## Notas de implementación (Fase 3)
+
+- Diagnósticos: `"diagnostics"` por glob; se ejecutan tras el formateador y solo se informan las líneas que mencionan el fichero tocado (o un extracto corto). `tests/test_fase3.py` cubre el fallo y el éxito silencioso.
+- Web: `webfetch` usa `curl` (TLS y compresión) y convierte HTML a texto; `websearch` habla con SearXNG, Brave o Tavily según `"websearch"`, oculta la herramienta si no hay proveedor y cachea en `$SUPERCODER_HOME/webcache` 10 minutos.
+- Git: `supercoder diff`, `supercoder commit` (mensaje generado y `git add -A`, sin push) y `/diff`/`/review` en la TUI (`/review` usa el agente `plan`).
+- Sesiones: `session export|import|delete`. El export es Markdown con herramientas plegadas y un bloque `<!--sc-json ... -->` que hace la importación exacta; sin él se leen las secciones `## Usuario`/`## Asistente`.
+- Pendiente de la fase: 3.2 (cliente LSP) y 3.5 (modos y sandbox).
+
 ## Orden recomendado
 
 1. Fase 1 completa (1.1–1.7): son cambios pequeños y localizados, con tests PTY y mock LLM ya disponibles, y eliminan los tres riesgos que más duelen.
-2. Después 2.1, 2.4 y 2.5: MCP, comandos propios y hooks dan el mayor salto cualitativo antes de entrar en LSP y sandbox.
+2. Después 2.1, 2.4 y 2.5 (hechos): MCP, comandos propios y hooks dan el mayor salto cualitativo antes de entrar en LSP y sandbox.
 3. Fase 3 según las decisiones D1–D3.

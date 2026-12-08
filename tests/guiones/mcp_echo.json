@@ -1,0 +1,8 @@
+{
+  "name": "mcp_echo",
+  "description": "Llama a la herramienta echo del servidor MCP mock y responde",
+  "steps": [
+    { "type": "tool_calls", "name": "mock_echo", "arguments": { "text": "desde mcp" } },
+    { "type": "content", "text": "recibido" }
+  ]
+}

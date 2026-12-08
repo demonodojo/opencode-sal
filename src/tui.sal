@@ -9,7 +9,9 @@ import "src/agent/child.sal"
 import "src/agent/vision.sal"
 import "src/config.sal"
 import "src/clipboard.sal"
+import "src/commands.sal"
 import "src/events.sal"
+import "src/gitflow.sal"
 import "src/init.sal"
 import "src/memory.sal"
 import "src/osc.sal"
@@ -122,7 +124,7 @@ fn tui_common_prefix(a: &String, b: &String) -> String ! alloc
     str_slice(a, 0, n)
 
 # Comandos que se pueden completar con Tab.
-fn tui_commands() -> List[String] ! alloc
+fn tui_commands() -> List[String] ! io, alloc
     out = List.new[String]()
     _a = out.push("/help".dup())
     _b = out.push("/models".dup())
@@ -137,10 +139,18 @@ fn tui_commands() -> List[String] ! alloc
     _k = out.push("/sessions".dup())
     _l = out.push("/undo".dup())
     _m = out.push("/redo".dup())
+    _n = out.push("/comandos".dup())
+    _o = out.push("/diff".dup())
+    _p = out.push("/review".dup())
+    cs = commands_scan()
+    ci = 0
+    while ci < cs.len()
+        _cc = out.push("/" + cs.get(ci).name)
+        ci = ci + 1
     out
 
 # Comando (o prefijo común de los candidatos) para `token`, o "" si no hay ninguno.
-fn tui_complete_token(token: &String) -> String ! alloc
+fn tui_complete_token(token: &String) -> String ! io, alloc
     if str_len(token) < 1
         return ""
     if str_char(token, 0) != 47
@@ -170,7 +180,7 @@ fn tui_token_start(s: &String, cur: Int) -> Int ! alloc
     0
 
 # Texto y cursor tras completar la palabra bajo el cursor con Tab.
-fn tui_complete(line: &String, cur: Int) -> TuiEdit ! alloc
+fn tui_complete(line: &String, cur: Int) -> TuiEdit ! io, alloc
     start = tui_token_start(line, cur)
     token = str_slice(line, start, cur)
     done = tui_complete_token(&token)
@@ -841,10 +851,17 @@ fn tui_wait_text_step(ms: Int, step: &String) -> String ! alloc
 fn tui_wait_text(ms: Int) -> String ! alloc
     tui_wait_text_step(ms, &"")
 
+# Estado y diff de git para /diff.
+fn tui_diff_text() -> String ! io, alloc
+    text = git_diff_text(20000)
+    if str_len(&text) == 0
+        return "· sin cambios"
+    "· diff de git:" + char_to_str(10) + text
+
 # Ayuda que se añade al historial con /help.
 fn tui_help_text() -> String ! alloc
     sep = char_to_str(10)
-    "· atajos de la línea:" + sep + "·   Intro envía · ←→ mueven el cursor · Inicio/Fin (Ctrl-A/Ctrl-E)" + sep + "·   en las preguntas, un clic elige la opción" + sep + "·   el texto del terminal se puede seleccionar fuera de las preguntas" + sep + "·   Supr borra · Ctrl-W la palabra anterior · Ctrl-U hasta el inicio · Ctrl-K hasta el final" + sep + "·   ↑↓ recorren los mensajes enviados · PgUp/PgDn desplazan el historial" + sep +         "·   Tab completa el comando que escribes (/he → /help)" + sep + "·   Ctrl-V pega una imagen · escribe su ruta y pulsa Intro para adjuntarla" + sep + "· comandos:" + sep + "·   /models lista los modelos · /model ID cambia de modelo · /skills lista los skills · /memory la memoria de usuario · /help esta ayuda · exit sale" + sep + "·   /compact resume el historial · /init crea AGENTS.md · /new empieza una sesión · /sessions cambia de sesión · /undo y /redo revierten o restauran un turno" + sep + "·   escribe /NOMBRE para invocar un skill de .agents/skills, .claude/skills…"
+    "· atajos de la línea:" + sep + "·   Intro envía · ←→ mueven el cursor · Inicio/Fin (Ctrl-A/Ctrl-E)" + sep + "·   en las preguntas, un clic elige la opción" + sep + "·   el texto del terminal se puede seleccionar fuera de las preguntas" + sep + "·   Supr borra · Ctrl-W la palabra anterior · Ctrl-U hasta el inicio · Ctrl-K hasta el final" + sep + "·   ↑↓ recorren los mensajes enviados · PgUp/PgDn desplazan el historial" + sep +         "·   Tab completa el comando que escribes (/he → /help)" + sep + "·   Ctrl-V pega una imagen · escribe su ruta y pulsa Intro para adjuntarla" + sep + "· comandos:" + sep + "·   /models lista los modelos · /model ID cambia de modelo · /skills lista los skills · /memory la memoria de usuario · /help esta ayuda · exit sale" + sep + "·   /compact resume el historial · /init crea AGENTS.md · /new empieza una sesión · /sessions cambia de sesión · /undo y /redo revierten o restauran un turno" + sep + "·   escribe /NOMBRE para invocar un skill de .agents/skills, .claude/skills…" + sep + "·   /comandos lista los comandos propios de .agents/commands, .claude/commands…; /NOMBRE [args] los ejecuta (Tab los completa)" + sep + "·   /diff muestra el estado y el diff de git · /review lo revisa con el agente plan"
 
 fn tui_wait_row(text: &String, width: Int) -> String ! alloc
     tui_split_row(&("  " + text), &(tui_dim() + "Ctrl-C cancela" + tui_reset()), width)
@@ -1756,7 +1773,7 @@ fn tui_ask_question(sid: &String, question: &String, options: &JsonDoc, node: In
     answer
 
 # Un turno: lanza `supercoder run` como proceso hijo y vuelca sus eventos en el registro.
-fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, images: &List[String], typed: &mut List[String]) -> Int ! io, alloc
+fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, images: &List[String], typed: &mut List[String], agent: &String) -> Int ! io, alloc
     args = sk_sl_new()
     _a1 = sk_sl_push(&mut args, "run")
     _a2 = sk_sl_push(&mut args, "--format")
@@ -1766,6 +1783,9 @@ fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, imag
     _a6 = sk_sl_push(&mut args, "--interactive")
     _am = sk_sl_push(&mut args, "--model")
     _av = sk_sl_push(&mut args, model.dup())
+    if str_len(agent) > 0
+        _ag = sk_sl_push(&mut args, "--agent")
+        _agv = sk_sl_push(&mut args, agent.dup())
     # El hijo habla JSON por stdout; los informes OSC 7501 van por su stderr (nuestro terminal).
     _a6b = sk_sl_push(&mut args, "--osc7501")
     if cont != 0
@@ -2117,6 +2137,34 @@ fn tui_loop_go(sid_in: &String, turn: Int, model: String, rw: Int, armed: Int, v
         line = tui_read_typeahead(&sid, &pending, row, rw, &current_model, &mut images, vision_ok)
         pending = ""
         command_line = line.dup()
+        # Comando propio (/NOMBRE): se expande y se ejecuta como un turno normal.
+        turn_prompt = sk_replace_all(&line, &char_to_str(31), &"[Image]")
+        turn_model = current_model.dup()
+        turn_agent = ""
+        cname = command_token(&line)
+        if str_len(&cname) > 0
+            cm = command_find(&cname)
+            if cmd_found(&cm) != 0
+                expanded = command_expand(&cm, &command_args(&line), &cfg_shell(&cfg_load()))
+                if str_len(&expanded) > 0
+                    turn_prompt = expanded
+                if str_len(&cmd_model(&cm)) > 0
+                    turn_model = cmd_model(&cm)
+                turn_agent = cmd_agent(&cm)
+        review_empty = 0
+        if str_eq(&line, "/review") != 0
+            diffr = git_diff_text(12000)
+            if str_len(&diffr) == 0
+                review_empty = 1
+            else
+                turn_prompt = "Revisa los cambios pendientes de git que aparecen abajo. Señala errores, riesgos, casos límite y mejoras concretas, con archivo y línea cuando puedas. No modifiques nada; termina con una lista corta de lo que conviene corregir antes de commitear." + char_to_str(10) + char_to_str(10) + diffr
+                turn_agent = "plan"
+        if review_empty != 0
+            _rv = ev_tui_log_add(&sid, &"· sin cambios que revisar")
+            _rvd = tui_draw_session(&sid, &current_model)
+            current_armed = 0
+            line = ""
+            command_line = ""
         if images.len() > 0
             command_line = ""
         if tui_is_eof(&line) != 0
@@ -2148,6 +2196,14 @@ fn tui_loop_go(sid_in: &String, turn: Int, model: String, rw: Int, armed: Int, v
             current_armed = 0
         elsif str_eq(command_line, "/skills") != 0
             _s = ev_tui_log_add(&sid, &tui_skills_text())
+            _d = tui_draw_session(&sid, &current_model)
+            current_armed = 0
+        elsif str_eq(command_line, "/comandos") != 0
+            _cc2 = ev_tui_log_add(&sid, &commands_text())
+            _d = tui_draw_session(&sid, &current_model)
+            current_armed = 0
+        elsif str_eq(command_line, "/diff") != 0
+            _df = ev_tui_log_add(&sid, &tui_diff_text())
             _d = tui_draw_session(&sid, &current_model)
             current_armed = 0
         elsif str_eq(command_line, "/memory") != 0
@@ -2227,7 +2283,7 @@ fn tui_loop_go(sid_in: &String, turn: Int, model: String, rw: Int, armed: Int, v
             if current_turn > 0
                 cont = 1
             buffered = List.new[String]()
-            st = tui_turn(&sid, visible, cont, &current_model, rw, &images, &mut buffered)
+            st = tui_turn(&sid, turn_prompt, cont, &turn_model, rw, &images, &mut buffered, &turn_agent)
             _clean = clipboard_cleanup(&mut images)
             current_turn = current_turn + 1
             if st != 0

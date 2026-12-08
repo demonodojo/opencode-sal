@@ -1,0 +1,85 @@
+# Diagnósticos tras editar: `"diagnostics"` en supercoder.json asocia un glob con un comando.
+#
+#   "diagnostics": {
+#     "*.ts": "tsc --noEmit",
+#     "*.py": "ruff check {file}",
+#     "*.rs": "cargo check --message-format short"
+#   }
+#
+# Tras `write`, `edit` o `multiedit` se ejecuta el primer comando que casa con el fichero.
+# Solo se informan las líneas que mencionan ese fichero (las demás pueden ser de código que no
+# se ha tocado); si el comando falla sin nombrarlo, se devuelve un extracto corto. Se corta a 2 KB
+# y un fallo del comando no deshace la edición.
+
+import "io/io.sal"
+import "salkit/json.sal"
+import "salkit/strbuf.sal"
+import "salkit/proc.sal"
+import "src/agent/ctx.sal"
+import "src/config.sal"
+import "src/format.sal"
+import "src/util.sal"
+
+# Comando de diagnósticos para `path` (el primer glob que casa), o "".
+fn diag_command(c: &Ctx, path: &String) -> String ! io, alloc
+    cfg = ctx_cfg(c)
+    d = cfg_doc(cfg)
+    f = json_get(&d, json_root(&d), &"diagnostics")
+    if f < 0
+        return ""
+    if json_is_object(&d, f) == 0
+        return ""
+    base = path_basename(path)
+    k = json_first(&d, f)
+    while k >= 0
+        if json_is_string(&d, k) != 0
+            if fmt_wild(json_key(&d, k), &base) != 0
+                return json_str(&d, k).dup()
+            if fmt_wild(json_key(&d, k), path) != 0
+                return json_str(&d, k).dup()
+        k = json_next(&d, k)
+    ""
+
+# Líneas de `text` que mencionan `path` o su nombre; si no hay ninguna, las primeras `fallback`.
+fn diag_filter(text: &String, path: &String, fallback: Int) -> String ! alloc
+    base = path_basename(path)
+    lines = sk_split_lines(text)
+    out = sk_sl_new()
+    i = 0
+    while i < sk_sl_len(&lines)
+        ln = sk_sl_get(&lines, i)
+        if sk_contains(&ln, path) != 0
+            x = sk_sl_push(&mut out, ln.dup())
+        elsif sk_contains(&ln, &base) != 0
+            x = sk_sl_push(&mut out, ln.dup())
+        i = i + 1
+    if sk_sl_len(&out) == 0
+        i = 0
+        while i < sk_sl_len(&lines)
+            if i >= fallback
+                i = sk_sl_len(&lines)
+            else
+                x = sk_sl_push(&mut out, sk_sl_get(&lines, i).dup())
+                i = i + 1
+    sk_join(&out, &char_to_str(10))
+
+# Ejecuta los diagnósticos del fichero. "" si no hay o no hay errores.
+fn diag_apply(c: &Ctx, path: &String) -> String ! io, alloc
+    cmd = diag_command(c, path)
+    if str_len(sk_trim(&cmd)) == 0
+        return ""
+    abs = path_abs(path)
+    script = cmd.dup()
+    if sk_contains(&script, &"{file}") != 0
+        script = sk_replace_all(&script, &"{file}", &fmt_quote(&abs))
+    r = proc_sh(&ctx_shell(c), &script, &cwd_path(), 120000, 60000)
+    if proc_exit(&r) == 0
+        return ""
+    body = diag_filter(proc_output(&r), &abs, 12)
+    body = sk_trim(&body)
+    if str_len(&body) > 2000
+        body = sk_truncate_middle(&body, 2000)
+    msg = "diagnósticos de " + abs + ":"
+    if str_len(&body) > 0
+        msg = msg + char_to_str(10) + body
+    msg

@@ -7,7 +7,9 @@ import "src/agent/ctx.sal"
 import "src/agent/run.sal"
 import "src/agents.sal"
 import "src/config.sal"
+import "src/gitflow.sal"
 import "src/init.sal"
+import "src/mcp.sal"
 import "src/memory.sal"
 import "src/session.sal"
 import "src/skills.sal"
@@ -18,7 +20,7 @@ fn version_str() -> String
     "supercoder-sal 0.5.0"
 
 fn usage() -> String ! alloc
-    "uso: supercoder run [--format json] [--session ID] [--continue] [--max-turns N] [--model MODELO] [--agent NOMBRE] [--interactive] [--yes] [--osc7501] [--file RUTA]... PROMPT" + char_to_str(10) + "     supercoder session list" + char_to_str(10) + "     supercoder agents" + char_to_str(10) + "     supercoder skills" + char_to_str(10) + "     supercoder memory [add TEXTO | search CONSULTA | remove CONSULTA]" + char_to_str(10) + "     supercoder compact [--session ID] [--model MODELO]" + char_to_str(10) + "     supercoder init" + char_to_str(10) + "     supercoder undo|redo [--session ID]" + char_to_str(10) + "     supercoder tool NOMBRE JSON [--yes]" + char_to_str(10) + "     supercoder --version"
+    "uso: supercoder run [--format json] [--session ID] [--continue] [--max-turns N] [--model MODELO] [--agent NOMBRE] [--interactive] [--yes] [--osc7501] [--file RUTA]... PROMPT" + char_to_str(10) + "     supercoder session list | export ID [--out RUTA] | import RUTA [--session ID] | delete ID" + char_to_str(10) + "     supercoder agents" + char_to_str(10) + "     supercoder skills" + char_to_str(10) + "     supercoder memory [add TEXTO | search CONSULTA | remove CONSULTA]" + char_to_str(10) + "     supercoder compact [--session ID] [--model MODELO]" + char_to_str(10) + "     supercoder init" + char_to_str(10) + "     supercoder undo|redo [--session ID]" + char_to_str(10) + "     supercoder mcp list | add NOMBRE COMANDO [ARGS...] | add NOMBRE --url URL | remove NOMBRE" + char_to_str(10) + "     supercoder diff" + char_to_str(10) + "     supercoder commit [--model MODELO]" + char_to_str(10) + "     supercoder tool NOMBRE JSON [--yes]" + char_to_str(10) + "     supercoder --version"
 
 # 1 si `a` es una opción que lleva valor.
 fn flag_takes_value(a: &String) -> Int
@@ -210,6 +212,70 @@ fn cmd_undo(redo: Int) -> Int ! io, alloc
     w = Fd.new(1).write_str(&("· " + verb + " el último turno (" + int_to_str(n) + " ficheros)" + char_to_str(10)))
     0
 
+# Servidores MCP: listar, añadir (stdio o HTTP) y quitar de la configuración del proyecto.
+# Estado y diff pendiente de git (lo usa /diff en la TUI).
+fn cmd_diff() -> Int ! io, alloc
+    text = git_diff_text(20000)
+    if str_len(&text) == 0
+        text = "(sin cambios)"
+    w = Fd.new(1).write_str(&(text + char_to_str(10)))
+    0
+
+# Crea un commit con un mensaje generado por el modelo (no hace push).
+fn cmd_commit() -> Int ! io, alloc
+    git_commit(&opt_value(argc(), &"--model", &"-m", &""))
+
+fn cmd_mcp() -> Int ! io, alloc
+    if argc() < 3
+        w = Fd.new(2).write_str(&("uso: supercoder mcp list | add | remove" + char_to_str(10)))
+        return 2
+    verb = argv(2)
+    if str_eq(&verb, "list") != 0
+        cfg = cfg_load()
+        text = mcp_list_text(&cfg)
+        if str_len(text) == 0
+            text = "(sin servidores MCP)"
+        w = Fd.new(1).write_str(&(text + char_to_str(10)))
+        return 0
+    if str_eq(&verb, "remove") != 0
+        if argc() < 4
+            w = Fd.new(2).write_str(&("uso: supercoder mcp remove NOMBRE" + char_to_str(10)))
+            return 2
+        name = argv(3)
+        if mcp_cfg_remove(&name) != 0
+            w = Fd.new(2).write_str(&("no se pudo actualizar la configuración" + char_to_str(10)))
+            return 1
+        w = Fd.new(1).write_str(&("quitado " + name + " de " + mcp_cfg_path() + char_to_str(10)))
+        return 0
+    if str_eq(&verb, "add") != 0
+        if argc() < 5
+            w = Fd.new(2).write_str(&("uso: supercoder mcp add NOMBRE COMANDO [ARGS...] | add NOMBRE --url URL" + char_to_str(10)))
+            return 2
+        name = argv(3)
+        if str_eq(argv(4), "--url") != 0
+            if argc() < 6
+                w = Fd.new(2).write_str(&("uso: supercoder mcp add NOMBRE --url URL" + char_to_str(10)))
+                return 2
+            url = argv(5)
+            if mcp_cfg_add_http(&name, &url) != 0
+                w = Fd.new(2).write_str(&("no se pudo actualizar la configuración" + char_to_str(10)))
+                return 1
+            w = Fd.new(1).write_str(&("añadido " + name + " (http) a " + mcp_cfg_path() + char_to_str(10)))
+            return 0
+        cmd = argv(4)
+        args = sk_sl_new()
+        i = 5
+        while i < argc()
+            x = sk_sl_push(&mut args, argv(i))
+            i = i + 1
+        if mcp_cfg_add_stdio(&name, &cmd, &args) != 0
+            w = Fd.new(2).write_str(&("no se pudo actualizar la configuración" + char_to_str(10)))
+            return 1
+        w = Fd.new(1).write_str(&("añadido " + name + " (stdio) a " + mcp_cfg_path() + char_to_str(10)))
+        return 0
+    w = Fd.new(2).write_str(&("uso: supercoder mcp list | add | remove" + char_to_str(10)))
+    2
+
 fn cmd_tool() -> Int ! io, alloc
     if argc() < 4
         w = Fd.new(2).write_str(&("uso: supercoder tool NOMBRE JSON [--yes]" + char_to_str(10)))
@@ -220,13 +286,60 @@ fn cmd_tool() -> Int ! io, alloc
 
 fn cmd_session() -> Int ! io, alloc
     if argc() >= 3
-        if str_eq(argv(2), "list") != 0
+        verb = argv(2)
+        if str_eq(&verb, "list") != 0
             ids = session_list()
             i = 0
             while i < sk_sl_len(&ids)
                 ln = sk_sl_get(&ids, i) + char_to_str(10)
                 w = Fd.new(1).write_str(&ln)
                 i = i + 1
+            return 0
+        if str_eq(&verb, "export") != 0
+            if argc() < 4
+                w = Fd.new(2).write_str(&("uso: supercoder session export ID [--out RUTA]" + char_to_str(10)))
+                return 2
+            sid = argv(3)
+            if session_id_ok(&sid) == 0
+                w = Fd.new(2).write_str(&("id de sesión no válido" + char_to_str(10)))
+                return 2
+            out = opt_value(argc(), &"--out", &"--out", &("supercoder-session-" + sid + ".md"))
+            msgs = session_load(&sid)
+            if sk_sl_len(&msgs) == 0
+                w = Fd.new(2).write_str(&("sesión vacía o inexistente: " + sid + char_to_str(10)))
+                return 1
+            if fsx_write(&out, &session_export_md(&sid)) != 0
+                w = Fd.new(2).write_str(&("no se pudo escribir " + out + char_to_str(10)))
+                return 1
+            w = Fd.new(1).write_str(&(int_to_str(sk_sl_len(&msgs)) + " mensajes exportados a " + out + char_to_str(10)))
+            return 0
+        if str_eq(&verb, "import") != 0
+            if argc() < 4
+                w = Fd.new(2).write_str(&("uso: supercoder session import RUTA [--session ID]" + char_to_str(10)))
+                return 2
+            path = argv(3)
+            sid = opt_value(argc(), &"--session", &"--session", &"default")
+            if session_id_ok(&sid) == 0
+                w = Fd.new(2).write_str(&("id de sesión no válido" + char_to_str(10)))
+                return 2
+            msgs = session_import_file(&path)
+            if sk_sl_len(&msgs) == 0
+                w = Fd.new(2).write_str(&("no se encontraron mensajes en " + path + char_to_str(10)))
+                return 1
+            if session_save(&sid, &msgs) != 0
+                w = Fd.new(2).write_str(&("no se pudo guardar la sesión" + char_to_str(10)))
+                return 1
+            w = Fd.new(1).write_str(&(int_to_str(sk_sl_len(&msgs)) + " mensajes importados en " + sid + char_to_str(10)))
+            return 0
+        if str_eq(&verb, "delete") != 0
+            if argc() < 4
+                w = Fd.new(2).write_str(&("uso: supercoder session delete ID" + char_to_str(10)))
+                return 2
+            sid = argv(3)
+            if session_delete(&sid) != 0
+                w = Fd.new(2).write_str(&("no se pudo borrar la sesión " + sid + char_to_str(10)))
+                return 1
+            w = Fd.new(1).write_str(&("borrada la sesión " + sid + char_to_str(10)))
             return 0
     w = Fd.new(2).write_str(&(usage() + char_to_str(10)))
     2
@@ -253,6 +366,12 @@ fn main() -> Int ! io, alloc
         return cmd_compact()
     if str_eq(a1, "init") != 0
         return cmd_init()
+    if str_eq(a1, "mcp") != 0
+        return cmd_mcp()
+    if str_eq(a1, "diff") != 0
+        return cmd_diff()
+    if str_eq(a1, "commit") != 0
+        return cmd_commit()
     if str_eq(a1, "undo") != 0
         return cmd_undo(0)
     if str_eq(a1, "redo") != 0

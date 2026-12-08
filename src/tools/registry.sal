@@ -14,10 +14,15 @@ import "src/tools/bash.sal"
 import "src/tools/todo.sal"
 import "src/tools/task.sal"
 import "src/tools/question.sal"
+import "src/tools/web.sal"
 import "src/agents.sal"
 import "src/memory.sal"
 import "src/skills.sal"
+import "src/diagnostics.sal"
+import "src/format.sal"
+import "src/hooks.sal"
 import "src/perm.sal"
+import "src/mcp.sal"
 import "src/agent/ctx.sal"
 
 fn tool_known(canon: &String) -> Int ! alloc
@@ -60,6 +65,10 @@ fn tool_required(canon: &String) -> String
         return "question"
     if str_eq(canon, "memory") != 0
         return "action"
+    if str_eq(canon, "webfetch") != 0
+        return "url"
+    if str_eq(canon, "websearch") != 0
+        return "query"
     ""
 
 # ---------------------------------------------------------------- esquemas
@@ -109,6 +118,10 @@ fn tdef_for(canon: &String) -> String ! io, alloc
         return tdef(&"skill", &"Load a skill: specialized instructions for a kind of task. The available skills and when to use them are listed in the system prompt.", &(tprop(&"name", &"string", &"Name of the skill to load") + "," + tprop(&"arguments", &"string", &"Optional arguments for the skill (replaces $ARGUMENTS in its instructions)")), &"name")
     if str_eq(canon, "memory") != 0
         return tdef(&"memory", &"Durable memory about the user that persists across sessions and is injected into the system prompt. Use action 'add' when the user states a lasting preference, decision or personal fact; 'search' or 'list' before a task that may depend on earlier context; 'remove' to delete an outdated note. Never store secrets.", &(tprop(&"action", &"string", &"add, search, list or remove") + "," + tprop(&"text", &"string", &"The note to save (action add)") + "," + tprop(&"tags", &"string", &"Optional comma-separated tags, e.g. 'preferences,editor' (action add)") + "," + tprop(&"query", &"string", &"Words to search for or to remove (actions search and remove)")), &"action")
+    if str_eq(canon, "webfetch") != 0
+        return tdef(&"webfetch", &"Download a web page and return its visible text (scripts and tags removed). Use it to read documentation, issues or release notes the user points to. Only http and https URLs.", &(tprop(&"url", &"string", &"The URL to fetch")), &"url")
+    if str_eq(canon, "websearch") != 0
+        return tdef(&"websearch", &"Search the web with the configured provider and return titles, URLs and short excerpts. Use it to find where something is documented before fetching the page.", &(tprop(&"query", &"string", &"What to search for") + "," + tprop(&"count", &"integer", &"Number of results (1-10, default the configured one)")), &"query")
     ""
 
 # Esquema del parámetro `edits` de multiedit (array de objetos).
@@ -127,6 +140,17 @@ fn todo_items_prop() -> String ! alloc
 fn tools_defs(allow: &String) -> String ! io, alloc
     tools_defs_depth(&allow, 0)
 
+# Como tools_defs_depth, añadiendo las herramientas de los servidores MCP del turno.
+fn tools_defs_ctx(c: &Ctx, depth: Int) -> String ! io, alloc
+    allow = ctx_allow(c)
+    base = tools_defs_depth(&allow, depth)
+    mcp = mcp_tool_defs(c)
+    if str_eq(&mcp, &"[]") != 0
+        return base
+    if str_eq(&base, &"[]") != 0
+        return mcp
+    str_slice(&base, 0, str_len(&base) - 1) + "," + str_slice(&mcp, 1, str_len(&mcp))
+
 # Como tools_defs; los subagentes (depth >= 1) no reciben `task`.
 fn tools_defs_depth(allow: &String, depth: Int) -> String ! io, alloc
     names = sk_split_char(&tools_all_names(), 44)
@@ -141,6 +165,9 @@ fn tools_defs_depth(allow: &String, depth: Int) -> String ! io, alloc
                 offer = 0
         if str_eq(nm, "task") != 0
             if depth >= 1
+                offer = 0
+        if str_eq(nm, "websearch") != 0
+            if web_search_configured() == 0
                 offer = 0
         if offer != 0
             def = tdef_for(nm)
@@ -178,10 +205,13 @@ fn tool_missing(d: &JsonDoc, a: Int, canon: &String) -> String ! alloc
 
 fn tool_exec(c: &mut Ctx, name: &String, args_text: &String) -> ToolResult ! io, alloc
     canon = tool_canon(&name)
+    mcp = mcp_find(c, &canon)
     if tool_known(&canon) == 0
-        return tr_err(&("Unknown tool '" + name + "'. Available tools: " + tools_all_names()))
-    if tool_allowed(&ctx_allow(c), &canon) == 0
-        return tr_err(&("Tool '" + canon + "' is not available to this agent"))
+        if str_len(&mcp) == 0
+            return tr_err(&("Unknown tool '" + name + "'. Available tools: " + tools_all_names()))
+    else
+        if tool_allowed(&ctx_allow(c), &canon) == 0
+            return tr_err(&("Tool '" + canon + "' is not available to this agent"))
     src = str_slice(args_text, 0, str_len(args_text))
     if str_len(sk_trim(&args_text)) == 0
         src = "{}"
@@ -197,32 +227,108 @@ fn tool_exec(c: &mut Ctx, name: &String, args_text: &String) -> ToolResult ! io,
     denied = perm_check(c, &canon, &d, a)
     if str_len(denied) > 0
         return tr_err(&denied)
-    if str_eq(canon, "read") != 0
-        return tool_read(c, &d, a)
+    in_json = tool_input_json(&args_text)
+    hp = hook_tool_payload(c, &"tool.before", &canon, &in_json, &"")
+    hr = hooks_run(c, &"tool.before", &hp)
+    if hook_blocked(&hr) != 0
+        msg = hook_output(&hr)
+        if str_len(&msg) == 0
+            msg = "blocked by a tool.before hook"
+        return tr_err(&("Tool '" + canon + "' blocked by a tool.before hook: " + msg))
+    res = tr_err(&("Tool '" + canon + "' is not implemented"))
+    if str_len(&mcp) > 0
+        res = mcp_call(c, &canon, &args_text)
+    elsif str_eq(canon, "read") != 0
+        res = tool_read(c, &d, a)
+    elsif str_eq(canon, "write") != 0
+        res = tool_write(c, &d, a)
+    elsif str_eq(canon, "edit") != 0
+        res = tool_edit(c, &d, a)
+    elsif str_eq(canon, "multiedit") != 0
+        res = tool_multiedit(c, &d, a)
+    elsif str_eq(canon, "list") != 0
+        res = tool_list(c, &d, a)
+    elsif str_eq(canon, "glob") != 0
+        res = tool_glob(c, &d, a)
+    elsif str_eq(canon, "grep") != 0
+        res = tool_grep(c, &d, a)
+    elsif str_eq(canon, "bash") != 0
+        res = tool_bash(c, &d, a)
+    elsif str_eq(canon, "todowrite") != 0
+        res = tool_todowrite(c, &d, a)
+    elsif str_eq(canon, "todoread") != 0
+        res = tool_todoread(c, &d, a)
+    elsif str_eq(canon, "skill") != 0
+        res = tool_skill(c, &d, a)
+    elsif str_eq(canon, "task") != 0
+        res = tool_task(c, &d, a)
+    elsif str_eq(canon, "question") != 0
+        res = tool_question(c, &d, a)
+    elsif str_eq(canon, "memory") != 0
+        res = tool_memory(c, &d, a)
+    elsif str_eq(canon, "webfetch") != 0
+        res = tool_webfetch(c, &d, a)
+    elsif str_eq(canon, "websearch") != 0
+        res = tool_websearch(c, &d, a)
+    tool_after_hooks(c, &canon, &args_text, &res)
+
+# Hooks `tool.after` y `edit.after`: su salida se añade al resultado para que el modelo la vea.
+fn tool_after_hooks(c: &mut Ctx, canon: &String, args_text: &String, res: &ToolResult) -> ToolResult ! io, alloc
+    if tr_failed(res) != 0
+        return tr_new(1, &tr_output(res), &tr_title(res))
+    out = tr_output(res)
+    extra = ""
+    hp = hook_tool_payload(c, &"tool.after", canon, &tool_input_json(args_text), &out)
+    hr = hooks_run(c, &"tool.after", &hp)
+    if str_len(&hr.output) > 0
+        extra = hr.output
     if str_eq(canon, "write") != 0
-        return tool_write(c, &d, a)
-    if str_eq(canon, "edit") != 0
-        return tool_edit(c, &d, a)
-    if str_eq(canon, "multiedit") != 0
-        return tool_multiedit(c, &d, a)
-    if str_eq(canon, "list") != 0
-        return tool_list(c, &d, a)
-    if str_eq(canon, "glob") != 0
-        return tool_glob(c, &d, a)
-    if str_eq(canon, "grep") != 0
-        return tool_grep(c, &d, a)
-    if str_eq(canon, "bash") != 0
-        return tool_bash(c, &d, a)
-    if str_eq(canon, "todowrite") != 0
-        return tool_todowrite(c, &d, a)
-    if str_eq(canon, "todoread") != 0
-        return tool_todoread(c, &d, a)
-    if str_eq(canon, "skill") != 0
-        return tool_skill(c, &d, a)
-    if str_eq(canon, "task") != 0
-        return tool_task(c, &d, a)
-    if str_eq(canon, "question") != 0
-        return tool_question(c, &d, a)
-    if str_eq(canon, "memory") != 0
-        return tool_memory(c, &d, a)
-    tr_err(&("Tool '" + canon + "' is not implemented"))
+        extra = extra + tool_edit_extra(c, canon, args_text, &out, &extra)
+    elsif str_eq(canon, "edit") != 0
+        extra = extra + tool_edit_extra(c, canon, args_text, &out, &extra)
+    elsif str_eq(canon, "multiedit") != 0
+        extra = extra + tool_edit_extra(c, canon, args_text, &out, &extra)
+    if str_len(&extra) == 0
+        return tr_new(0, &out, &tr_title(res))
+    joined = out + char_to_str(10) + char_to_str(10) + extra
+    if str_len(&joined) > 20000
+        joined = sk_truncate_middle(&joined, 20000)
+    tr_new(0, &joined, &tr_title(res))
+
+# Formateador y hook `edit.after` del fichero modificado ("" si no hay ninguno).
+fn tool_edit_extra(c: &mut Ctx, canon: &String, args_text: &String, out: &String, prev: &String) -> String ! io, alloc
+    d = json_parse(&args_text)
+    path = ""
+    if json_ok(&d) != 0
+        path = arg_str(&d, json_root(&d), &"filePath,file_path,path,file", "")
+    notes = ""
+    if str_len(&path) > 0
+        fmt = fmt_apply(c, &path)
+        if str_len(&fmt) > 0
+            notes = fmt
+        diag = diag_apply(c, &path)
+        if str_len(&diag) > 0
+            if str_len(&notes) > 0
+                notes = notes + char_to_str(10) + diag
+            else
+                notes = diag
+    hook = tool_edit_hook(c, canon, args_text, out, prev)
+    if str_len(&hook) == 0
+        return notes
+    if str_len(&notes) == 0
+        return hook
+    notes + char_to_str(10) + hook
+
+# Hook `edit.after` para un fichero modificado ("" si no hay hook o no hay ruta).
+fn tool_edit_hook(c: &mut Ctx, canon: &String, args_text: &String, out: &String, prev: &String) -> String ! io, alloc
+    d = json_parse(&args_text)
+    path = ""
+    if json_ok(&d) != 0
+        path = arg_str(&d, json_root(&d), &"filePath,file_path,path,file", "")
+    extra = jb_kv(&"tool", &json_quote(canon)) + "," + jb_kv(&"file", &json_quote(&path)) + "," + jb_kv(&"output", &json_quote(out))
+    hr = hooks_run(c, &"edit.after", &hook_payload(c, &"edit.after", &extra))
+    if str_len(&hr.output) == 0
+        return ""
+    if str_len(prev) > 0
+        return char_to_str(10) + hr.output
+    hr.output

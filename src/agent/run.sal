@@ -2,6 +2,7 @@
 
 import "io/io.sal"
 import "salkit/fsx.sal"
+import "salkit/json.sal"
 import "salkit/strbuf.sal"
 import "src/agent/attach.sal"
 import "src/agent/ctx.sal"
@@ -12,6 +13,8 @@ import "src/agents.sal"
 import "src/undo.sal"
 import "src/config.sal"
 import "src/events.sal"
+import "src/hooks.sal"
+import "src/mcp.sal"
 import "src/osc.sal"
 import "src/provider/claude.sal"
 import "src/provider/claude_stream.sal"
@@ -138,7 +141,11 @@ method RunOptions.run(&self) -> Int ! io, alloc
         return run_claude(&mut c, &self.prompt, &self.files)
     sys = prompt_build(&c, &ag_prompt(&ag))
     x = ctx_set_system(&mut c, &sys)
-    defs = tools_defs_depth(&ctx_allow(&c), self.depth)
+    started = mcp_start_all(&mut c)
+    hs = hooks_run(&c, &"session.start", &hook_payload(&c, &"session.start", &jb_kv(&"cwd", &json_quote(&cwd_path()))))
+    if str_len(&hs.output) > 0
+        x = ev_status(&c, &hs.output)
+    defs = tools_defs_ctx(&c, self.depth)
     x = ctx_set_tools(&mut c, &defs)
     user_message = attach_user_message(&mut c, &skill_expand_prompt(&self.prompt), &self.files)
     x = ctx_msgs_mut(&mut c).push(user_message)
@@ -146,6 +153,10 @@ method RunOptions.run(&self) -> Int ! io, alloc
     x = ctx_set_journal(&mut c, &jr)
     agent_loop(&mut c)
     y = undo_finish(&c)
+    z = mcp_stop_all(&mut c)
+    hstop = hooks_run(&c, &"stop", &hook_payload(&c, &"stop", &jb_kv(&"turns", &int_to_str(ctx_turns(&c)))))
+    if str_len(&hstop.output) > 0
+        w = ev_status(&c, &hstop.output)
     0
 
 # `supercoder tool NOMBRE JSON`: ejecuta una herramienta sin modelo (depuración y pruebas).
@@ -168,6 +179,8 @@ fn run_tool(name: &String, args: &String, yes: Int) -> Int ! io, alloc
     x = ctx_set_msgs(&mut c, sk_sl_new())
     x = perm_grants_load(&mut c)
     x = todos_load(&mut c)
+    z = mcp_start_all(&mut c)
     res = tool_exec(&mut c, &name, &args)
+    z2 = mcp_stop_all(&mut c)
     w = Fd.new(1).write_str(&(tr_output(&res) + char_to_str(10)))
     tr_failed(&res)

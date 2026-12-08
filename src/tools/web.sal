@@ -1,0 +1,351 @@
+# Herramientas web: `webfetch` descarga una URL y la convierte a texto; `websearch` consulta un
+# proveedor configurado en `"websearch"` de supercoder.json:
+#
+#   "websearch": { "provider": "searxng", "url": "http://127.0.0.1:8888", "max_results": 5 }
+#   "websearch": { "provider": "brave", "token_env": "BRAVE_API_KEY" }
+#   "websearch": { "provider": "tavily", "token_env": "TAVILY_API_KEY" }
+#
+# Las descargas usan `curl` (TLS, compresión) y se cachean 10 minutos en
+# `$SUPERCODER_HOME/webcache`. El HTML se reduce a texto sin scripts ni etiquetas.
+
+import "io/io.sal"
+import "salkit/json.sal"
+import "salkit/fsx.sal"
+import "salkit/strbuf.sal"
+import "salkit/proc.sal"
+import "src/agent/ctx.sal"
+import "src/config.sal"
+import "src/session.sal"
+import "src/tools/common.sal"
+
+fn web_cache_ttl() -> Int
+    600
+
+fn web_user_agent() -> String
+    "supercoder/0.5"
+
+# FNV-1a de 64 bits en decimal, para nombrar la caché.
+fn web_hash(s: &String) -> String ! alloc
+    h = 1469598103934665603
+    i = 0
+    while i < str_len(s)
+        h = h ^ str_char(s, i)
+        h = h * 1099511628211
+        i = i + 1
+    int_to_str(h)
+
+fn web_cache_dir() -> String ! io, alloc
+    session_home() + "/webcache"
+
+fn web_cache_read(key: &String) -> String ! io, alloc
+    path = web_cache_dir() + "/" + web_hash(key) + ".txt"
+    if fsx_is_file(&path) == 0
+        return ""
+    raw = fsx_read_text(&path)
+    nl = sk_index_of(&raw, &String.from_char(10))
+    if nl < 0
+        return ""
+    stamp = sk_parse_int(&str_slice(&raw, 0, nl))
+    if now_ms() - stamp > web_cache_ttl() * 1000
+        return ""
+    str_slice(&raw, nl + 1, str_len(&raw))
+
+fn web_cache_write(key: &String, body: &String) -> Int ! io, alloc
+    path = web_cache_dir() + "/" + web_hash(key) + ".txt"
+    fsx_write(&path, &(int_to_str(now_ms()) + char_to_str(10) + body))
+
+fn web_has_scheme(url: &String) -> Int ! alloc
+    if sk_starts_with(url, &"http://") != 0
+        return 1
+    if sk_starts_with(url, &"https://") != 0
+        return 1
+    0
+
+struct WebReply
+    ok: Int
+    body: String
+
+# curl -fsSL con salida acotada; `ok` 0 significa que `body` es el motivo del fallo.
+fn web_curl(argv: &List[String], timeout_ms: Int, max_bytes: Int) -> WebReply ! io, alloc
+    r = proc_run(&"curl", argv, &cwd_path(), timeout_ms, max_bytes)
+    if proc_timed_out(&r) != 0
+        return WebReply(0, "timeout")
+    if proc_exit(&r) != 0
+        msg = sk_trim(proc_output(&r))
+        if str_len(&msg) > 500
+            msg = str_slice(&msg, 0, 500)
+        if str_len(&msg) == 0
+            msg = "curl salió con " + int_to_str(proc_exit(&r))
+        return WebReply(0, msg)
+    body = proc_output(&r)
+    WebReply(1, str_slice(&body, 0, str_len(&body)))
+
+# Quita scripts y estilos completos del HTML.
+fn web_strip_block(html: &String, tag: &String) -> String ! alloc
+    out = html.dup()
+    open = "<" + tag
+    close = "</" + tag + ">"
+    going = 1
+    while going != 0
+        a = sk_index_of(&out, &open)
+        if a < 0
+            going = 0
+        else
+            b = sk_index_from(&out, &close, a)
+            if b < 0
+                going = 0
+            else
+                out = str_slice(&out, 0, a) + str_slice(&out, b + str_len(&close), str_len(&out))
+    out
+
+fn web_entities(s: String) -> String ! alloc
+    out = sk_replace_all(&s, &"&nbsp;", &" ")
+    out = sk_replace_all(&out, &"&amp;", &"&")
+    out = sk_replace_all(&out, &"&lt;", &"<")
+    out = sk_replace_all(&out, &"&gt;", &">")
+    out = sk_replace_all(&out, &"&quot;", &"\"")
+    out = sk_replace_all(&out, &"&#39;", &"'")
+    out = sk_replace_all(&out, &"&apos;", &"'")
+    sk_replace_all(&out, &"&#x27;", &"'")
+
+# Colapsa espacios y líneas vacías consecutivas.
+fn web_tidy(text: &String) -> String ! alloc
+    lines = sk_split_lines(text)
+    out = sk_sl_new()
+    blank = 0
+    i = 0
+    while i < sk_sl_len(&lines)
+        ln = sk_trim(sk_sl_get(&lines, i))
+        if str_len(&ln) == 0
+            if blank == 0
+                if sk_sl_len(&out) > 0
+                    x = sk_sl_push(&mut out, "")
+                blank = 1
+        else
+            x = sk_sl_push(&mut out, ln)
+            blank = 0
+        i = i + 1
+    sk_trim(&sk_join(&out, &char_to_str(10)))
+
+fn web_html_to_text(html: &String) -> String ! alloc
+    body = web_strip_block(html, &"script")
+    body = web_strip_block(&body, &"style")
+    body = web_strip_block(&body, &"noscript")
+    out = ""
+    inside = 0
+    i = 0
+    while i < str_len(&body)
+        c = str_char(&body, i)
+        if c == 60
+            inside = 1
+            out = out + " "
+        elsif c == 62
+            inside = 0
+            out = out + " "
+        elsif inside == 0
+            out = out + char_to_str(c)
+        i = i + 1
+    web_tidy(&web_entities(out))
+
+fn tool_webfetch(c: &mut Ctx, d: &JsonDoc, a: Int) -> ToolResult ! io, alloc
+    url = arg_str(d, a, &"url", "")
+    if str_len(sk_trim(&url)) == 0
+        return tr_err(&"webfetch: falta 'url'")
+    if web_has_scheme(&url) == 0
+        return tr_err(&"webfetch: la URL debe empezar por http:// o https://")
+    cached = web_cache_read(&("fetch " + url))
+    if str_len(&cached) > 0
+        return tr_ok(&cached, &("web " + url))
+    argv = sk_sl_new()
+    x = sk_sl_push(&mut argv, "curl")
+    x = sk_sl_push(&mut argv, "-fsSL")
+    x = sk_sl_push(&mut argv, "--max-time")
+    x = sk_sl_push(&mut argv, "20")
+    x = sk_sl_push(&mut argv, "--compressed")
+    x = sk_sl_push(&mut argv, "-A")
+    x = sk_sl_push(&mut argv, web_user_agent())
+    x = sk_sl_push(&mut argv, url.dup())
+    rep = web_curl(&argv, 25000, 500000)
+    if rep.ok == 0
+        return tr_err(&("webfetch: " + rep.body))
+    text = web_html_to_text(&rep.body)
+    if str_len(&text) > 50000
+        text = sk_truncate_middle(&text, 50000)
+    if str_len(&text) == 0
+        return tr_err(&"webfetch: la página no tenía texto")
+    x2 = web_cache_write(&("fetch " + url), &text)
+    tr_ok(&text, &("web " + url))
+
+# Porcentaje de URL: letras, dígitos y -_.~ se dejan tal cual.
+fn web_encode(s: &String) -> String ! alloc
+    hexd = "0123456789ABCDEF"
+    out = ""
+    i = 0
+    while i < str_len(s)
+        c = str_char(s, i)
+        keep = 0
+        if c >= 65
+            if c <= 90
+                keep = 1
+        if c >= 97
+            if c <= 122
+                keep = 1
+        if c >= 48
+            if c <= 57
+                keep = 1
+        if c == 45
+            keep = 1
+        if c == 95
+            keep = 1
+        if c == 46
+            keep = 1
+        if c == 126
+            keep = 1
+        if keep != 0
+            out = out + char_to_str(c)
+        else
+            hi = c / 16
+            lo = c % 16
+            out = out + "%" + char_to_str(str_char(&hexd, hi)) + char_to_str(str_char(&hexd, lo))
+        i = i + 1
+    out
+
+fn web_cfg_str(c: &Ctx, key: &String) -> String ! io, alloc
+    d = cfg_doc(ctx_cfg(c))
+    ws = json_get(&d, json_root(&d), &"websearch")
+    if ws < 0
+        return ""
+    json_get_str(&d, ws, &key)
+
+fn web_token(c: &Ctx) -> String ! io, alloc
+    env = web_cfg_str(c, &"token_env")
+    if str_len(&env) > 0
+        v = getenv(&env)
+        if str_len(&v) > 0
+            return v
+    web_cfg_str(c, &"token")
+
+fn web_provider(c: &Ctx) -> String ! io, alloc
+    sk_lower(&sk_trim(&web_cfg_str(c, &"provider")))
+
+fn web_search_configured() -> Int ! io, alloc
+    cfg = cfg_load()
+    d = cfg_doc(&cfg)
+    ws = json_get(&d, json_root(&d), &"websearch")
+    if ws < 0
+        return 0
+    p = sk_lower(&sk_trim(&json_get_str(&d, ws, &"provider")))
+    if str_eq(&p, "searxng") != 0
+        if str_len(sk_trim(&json_get_str(&d, ws, &"url"))) > 0
+            return 1
+        return 0
+    if str_eq(&p, "brave") != 0
+        return 1
+    if str_eq(&p, "tavily") != 0
+        return 1
+    0
+
+fn web_max_results(c: &Ctx) -> Int ! io, alloc
+    d = cfg_doc(ctx_cfg(c))
+    ws = json_get(&d, json_root(&d), &"websearch")
+    if ws < 0
+        return 5
+    n = json_get_int(&d, ws, &"max_results")
+    if n > 0
+        if n <= 10
+            return n
+    5
+
+# Una entrada "título — url" por resultado, con el extracto recortado.
+fn web_render(d: &JsonDoc, results: Int, text_key: &String) -> String ! alloc
+    out = ""
+    k = json_first(d, results)
+    n = 0
+    while k >= 0
+        title = json_get_str(d, k, &"title")
+        link = json_get_str(d, k, &"url")
+        text = json_get_str(d, k, &text_key)
+        n = n + 1
+        out = out + int_to_str(n) + ". " + sk_trim(&title) + char_to_str(10)
+        out = out + "   " + link + char_to_str(10)
+        if str_len(&text) > 0
+            if str_len(&text) > 400
+                text = str_slice(&text, 0, 400)
+            out = out + "   " + sk_replace_all(&sk_trim(&text), &char_to_str(10), &" ") + char_to_str(10)
+        k = json_next(d, k)
+    sk_trim(&out)
+
+fn tool_websearch(c: &mut Ctx, d: &JsonDoc, a: Int) -> ToolResult ! io, alloc
+    query = arg_str(d, a, &"query", "")
+    if str_len(sk_trim(&query)) == 0
+        return tr_err(&"websearch: falta 'query'")
+    provider = web_provider(c)
+    if str_len(&provider) == 0
+        return tr_err(&"websearch: configura \"websearch\": {\"provider\": \"searxng\"|\"brave\"|\"tavily\"} en supercoder.json")
+    count = web_max_results(c)
+    req = arg_int(d, a, &"count", 0)
+    if req > 0
+        if req <= 10
+            count = req
+    key = "search " + provider + " " + query + " " + int_to_str(count)
+    cached = web_cache_read(&key)
+    if str_len(&cached) > 0
+        return tr_ok(&cached, &("web " + provider))
+    argv = sk_sl_new()
+    x = sk_sl_push(&mut argv, "curl")
+    x = sk_sl_push(&mut argv, "-fsSL")
+    x = sk_sl_push(&mut argv, "--max-time")
+    x = sk_sl_push(&mut argv, "20")
+    x = sk_sl_push(&mut argv, "-A")
+    x = sk_sl_push(&mut argv, web_user_agent())
+    q = web_encode(&query)
+    token = web_token(c)
+    body = ""
+    if str_eq(&provider, "searxng") != 0
+        base = sk_trim(&web_cfg_str(c, &"url"))
+        if sk_ends_with(&base, &"/") != 0
+            base = str_slice(&base, 0, str_len(&base) - 1)
+        x1 = sk_sl_push(&mut argv, base + "/search?q=" + q + "&format=json&count=" + int_to_str(count))
+    elsif str_eq(&provider, "brave") != 0
+        if str_len(&token) == 0
+            return tr_err(&"websearch: falta el token de Brave (token o token_env)")
+        x2 = sk_sl_push(&mut argv, "-H")
+        x3 = sk_sl_push(&mut argv, "X-Subscription-Token: " + token)
+        x4 = sk_sl_push(&mut argv, "-H")
+        x5 = sk_sl_push(&mut argv, "Accept: application/json")
+        x6 = sk_sl_push(&mut argv, "https://api.search.brave.com/res/v1/web/search?q=" + q + "&count=" + int_to_str(count))
+    elsif str_eq(&provider, "tavily") != 0
+        if str_len(&token) == 0
+            return tr_err(&"websearch: falta el token de Tavily (token o token_env)")
+        body = jb_obj(&(jb_kv(&"query", &json_quote(&query)) + "," + jb_kv(&"max_results", &int_to_str(count)) + "," + jb_kv(&"api_key", &json_quote(&token))))
+        x7 = sk_sl_push(&mut argv, "-H")
+        x8 = sk_sl_push(&mut argv, "Content-Type: application/json")
+        x9 = sk_sl_push(&mut argv, "-d")
+        x10 = sk_sl_push(&mut argv, body)
+        x11 = sk_sl_push(&mut argv, "https://api.tavily.com/search")
+    else
+        return tr_err(&("websearch: proveedor desconocido '" + provider + "' (searxng, brave o tavily)"))
+    rep = web_curl(&argv, 25000, 500000)
+    if rep.ok == 0
+        return tr_err(&("websearch: " + rep.body))
+    raw = rep.body
+    jd = json_parse(&raw)
+    if json_ok(&jd) == 0
+        return tr_err(&"websearch: la respuesta no era JSON")
+    jr = json_root(&jd)
+    results = 0 - 1
+    text_key = "content"
+    if str_eq(&provider, "brave") != 0
+        web = json_get(&jd, jr, &"web")
+        if web >= 0
+            results = json_get(&jd, web, &"results")
+        text_key = "description"
+    else
+        results = json_get(&jd, jr, &"results")
+    if results < 0
+        return tr_err(&"websearch: la respuesta no traía resultados")
+    text = web_render(&jd, results, &text_key)
+    if str_len(&text) == 0
+        return tr_err(&("websearch: sin resultados para '" + query + "'"))
+    x12 = web_cache_write(&key, &text)
+    tr_ok(&text, &("web " + provider))
