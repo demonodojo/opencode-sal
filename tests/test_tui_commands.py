@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Comandos propios en la TUI: /NOMBRE se completa con Tab, expande $ARGUMENTS y ejecuta !comando."""
+"""Comandos de la TUI: /NOMBRE con Tab, $ARGUMENTS y !comando, /editor, /btw y /summary."""
 import fcntl
 import importlib.util
 import json
@@ -42,7 +42,12 @@ with tempfile.TemporaryDirectory(prefix="supercoder-cmd-test-") as temp:
         "Revisa $ARGUMENTS y confirma.\n!echo SALIDA-DE-SHELL\n"
     )
     script = tmp / "script.json"
-    script.write_text(json.dumps({"steps": [{"type": "content", "text": "respuesta terminada"}]}))
+    script.write_text(json.dumps({"steps": [
+        {"type": "content", "text": "respuesta uno"},
+        {"type": "content", "text": "respuesta dos"},
+        {"type": "content", "text": "respuesta tres"},
+        {"type": "content", "text": "respuesta cuatro"},
+    ]}))
     state = mock.MockState(mock.load_guion(script), tmp / "record")
     server = HTTPServer(("127.0.0.1", 0), mock.make_handler(state))
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -71,7 +76,7 @@ with tempfile.TemporaryDirectory(prefix="supercoder-cmd-test-") as temp:
         os.write(master, b"\t")
         receive(master, b"/revisar")
         os.write(master, b" src/x.sal\n")
-        receive(master, b"respuesta terminada", timeout=15)
+        receive(master, b"respuesta uno", timeout=15)
         req = json.loads((tmp / "record/peticion-01.json").read_text())
         user = [m for m in req["messages"] if m["role"] == "user"][-1]
         text = user["content"] if isinstance(user["content"], str) else json.dumps(user["content"])
@@ -83,11 +88,30 @@ with tempfile.TemporaryDirectory(prefix="supercoder-cmd-test-") as temp:
         receive(master, b"modo: full")
         os.write(master, b"/editor\n")
         receive(master, b"mensaje desde el editor")
-        receive(master, b"respuesta terminada", timeout=15)
+        receive(master, b"respuesta dos", timeout=15)
         req2 = json.loads((tmp / "record/peticion-02.json").read_text())
         user2 = [m for m in req2["messages"] if m["role"] == "user"][-1]
         text2 = user2["content"] if isinstance(user2["content"], str) else json.dumps(user2["content"])
         assert "mensaje desde el editor" in text2, text2
+        # /btw: consulta lateral en una sesión aparte, sin el historial del turno principal.
+        os.write(master, b"/btw \xc2\xbfqu\xc3\xa9 es esto?\n")
+        receive(master, b"respuesta tres", timeout=20)
+        req3 = json.loads((tmp / "record/peticion-03.json").read_text())
+        roles3 = [m["role"] for m in req3["messages"]]
+        assert roles3.count("user") == 1, roles3
+        assert "mensaje desde el editor" not in json.dumps(req3["messages"]), req3["messages"]
+        # /summary: resumen sobre una copia de la sesión, con el contexto ya presente.
+        os.write(master, b"/summary\n")
+        receive(master, b"respuesta cuatro", timeout=20)
+        req4 = json.loads((tmp / "record/peticion-04.json").read_text())
+        assert "mensaje desde el editor" in json.dumps(req4["messages"]), req4["messages"]
+        assert "Objetivo, Hecho, Ficheros" in json.dumps(req4["messages"]), req4["messages"]
+        # Las sesiones temporales no quedan guardadas.
+        sessions = [p.name for p in (tmp / "home/sessions").iterdir()]
+        assert len(sessions) == 1, sessions
+        main_msgs = (tmp / "home/sessions" / sessions[0] / "messages.json").read_text()
+        assert "respuesta tres" not in main_msgs, main_msgs
+        assert "respuesta cuatro" not in main_msgs, main_msgs
         os.write(master, b"exit\n")
         assert process.wait(timeout=10) == 0
     finally:
@@ -97,4 +121,4 @@ with tempfile.TemporaryDirectory(prefix="supercoder-cmd-test-") as temp:
         os.close(master)
         server.shutdown()
         server.server_close()
-print("OK: comandos propios con Tab, $ARGUMENTS y !comando")
+print("OK: comandos propios, /editor, /btw y /summary")

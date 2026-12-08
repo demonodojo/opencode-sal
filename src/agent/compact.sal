@@ -153,7 +153,7 @@ fn compact_digest(old: &List[String]) -> String ! alloc
     out
 
 fn compact_summary_prompt() -> String
-    "Summarize the conversation so far so that work can continue from your summary alone. Write plain text with these sections: Goal (what the user wants), Done (what has been accomplished, with the files changed), State (relevant facts discovered: paths, commands, errors), Next (what remains to do). Be specific and keep it under 400 words. Do not call tools."
+    "Summarize the conversation so far so that work can continue from your summary alone. Write plain text with these sections: Goal (what the user wants), Done (what has been accomplished, with the files changed), State (relevant facts discovered: paths, commands, errors), Next (what remains to do). Name real file paths, with line numbers when you know them (path:line). Be specific and keep it under 400 words. Do not call tools."
 
 # Resume `old` con el modelo. Devuelve "" si la llamada falla.
 fn compact_ask_model(c: &mut Ctx, old: &List[String]) -> String ! io, alloc

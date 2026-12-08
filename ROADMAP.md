@@ -49,7 +49,7 @@ Ya cubierto y no requiere trabajo:
 - [ ] **C5. Plugins** (o consumidor de eventos externo como sustituto realista).
 - [ ] **C6. Detección de bucles** (`doom_loop`) al repetir la misma llamada.
 - [ ] **C7. Temas, keybindings y notificaciones.**
-- [ ] **C8. `/btw`** (pregunta lateral) y resumen estructurado con referencias a ficheros.
+- [x] **C8. `/btw`** (pregunta lateral) y resumen estructurado con referencias a ficheros.
 
 ---
 
@@ -104,7 +104,7 @@ contra servidor local; PTY de `/review`.
 - [ ] **4.4 Catálogo de modelos** (M). JSON remoto cacheado, aliases y precios.
 - [ ] **4.5 Consumidor de eventos externo** (M) como sustituto realista de plugins.
 - [ ] **4.6 Temas, keybindings y notificaciones** (S).
-- [ ] **4.7 `/btw` y resumen estructurado** (S).
+- [x] **4.7 `/btw` y resumen estructurado** (S).
 
 ---
 
@@ -142,6 +142,13 @@ contra servidor local; PTY de `/review`.
 - Modos: `read-only`, `ask`, `auto` y `full` (alias `full-access`). `--mode`, `"mode"` en la configuración y `/mode` en la TUI; el modo se guarda en `sessions/<id>/mode.txt`. `full` no pregunta, permite secretos y desactiva el sandbox; `auto` solo convierte los `ask` en `allow` (mantiene `deny` y secretos).
 - Sandbox: `"sandbox"` o `--sandbox` envuelve `bash` con `bwrap` (raíz de solo lectura, cwd escribible, `/tmp` aislado, red compartida). Si `bwrap` falta, la herramienta falla en vez de ejecutarse sin confinar.
 - Pruebas añadidas: `tests/test_lsp.py` con `tests/mock_lsp.py`, `tests/test_modes.py` (modos, secretos y sandbox) y `/mode` en `tests/test_tui_commands.py`.
+
+## Notas de implementación (Fase 4)
+
+- `/btw PREGUNTA` lanza `supercoder run` en una sesión temporal sin historial y con modo `ask` (no pregunta: las peticiones de permiso se deniegan), y la borra al terminar; la respuesta se añade solo al historial de pantalla. `/summary` copia los mensajes de la sesión a otra temporal, resume con `--continue` y modo `read-only` y también la borra. Ninguna de las dos contamina `messages.json` ni `mode.txt` de la sesión principal.
+- Si el hijo calla 2 minutos, la consulta se corta y se informa; las dos esperan con el mismo indicador que un turno normal.
+- El resumen de compactación pide rutas reales con `ruta:línea` en la sección de estado.
+- Pruebas: `tests/test_tui_commands.py` cubre `/btw` (sesión aparte sin el historial) y `/summary` (copia con contexto y sin sesiones temporales al final).
 
 ## Orden recomendado
 

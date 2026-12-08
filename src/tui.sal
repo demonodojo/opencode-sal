@@ -145,6 +145,8 @@ fn tui_commands() -> List[String] ! io, alloc
     _p = out.push("/review".dup())
     _q = out.push("/mode".dup())
     _r = out.push("/editor".dup())
+    _s = out.push("/btw".dup())
+    _t = out.push("/summary".dup())
     cs = commands_scan()
     ci = 0
     while ci < cs.len()
@@ -893,7 +895,7 @@ fn tui_diff_text() -> String ! io, alloc
 # Ayuda que se añade al historial con /help.
 fn tui_help_text() -> String ! alloc
     sep = char_to_str(10)
-    "· atajos de la línea:" + sep + "·   Intro envía · ←→ mueven el cursor · Inicio/Fin (Ctrl-A/Ctrl-E)" + sep + "·   en las preguntas, un clic elige la opción" + sep + "·   el texto del terminal se puede seleccionar fuera de las preguntas" + sep + "·   Supr borra · Ctrl-W la palabra anterior · Ctrl-U hasta el inicio · Ctrl-K hasta el final" + sep + "·   ↑↓ recorren los mensajes enviados · PgUp/PgDn desplazan el historial" + sep +         "·   Tab completa el comando que escribes (/he → /help)" + sep + "·   Ctrl-V pega una imagen · escribe su ruta y pulsa Intro para adjuntarla" + sep + "· comandos:" + sep + "·   /models lista los modelos · /model ID cambia de modelo · /skills lista los skills · /memory la memoria de usuario · /help esta ayuda · exit sale" + sep + "·   /compact resume el historial · /init crea AGENTS.md · /new empieza una sesión · /sessions cambia de sesión · /undo y /redo revierten o restauran un turno" + sep + "·   escribe /NOMBRE para invocar un skill de .agents/skills, .claude/skills…" + sep + "·   /comandos lista los comandos propios de .agents/commands, .claude/commands…; /NOMBRE [args] los ejecuta (Tab los completa)" + sep + "·   /diff muestra el estado y el diff de git · /review lo revisa con el agente plan · /mode [read-only|ask|auto|full] cambia los permisos de la sesión" + sep + "·   /editor [texto] redacta el mensaje en $EDITOR y lo envía al cerrar"
+    "· atajos de la línea:" + sep + "·   Intro envía · ←→ mueven el cursor · Inicio/Fin (Ctrl-A/Ctrl-E)" + sep + "·   en las preguntas, un clic elige la opción" + sep + "·   el texto del terminal se puede seleccionar fuera de las preguntas" + sep + "·   Supr borra · Ctrl-W la palabra anterior · Ctrl-U hasta el inicio · Ctrl-K hasta el final" + sep + "·   ↑↓ recorren los mensajes enviados · PgUp/PgDn desplazan el historial" + sep +         "·   Tab completa el comando que escribes (/he → /help)" + sep + "·   Ctrl-V pega una imagen · escribe su ruta y pulsa Intro para adjuntarla" + sep + "· comandos:" + sep + "·   /models lista los modelos · /model ID cambia de modelo · /skills lista los skills · /memory la memoria de usuario · /help esta ayuda · exit sale" + sep + "·   /compact resume el historial · /init crea AGENTS.md · /new empieza una sesión · /sessions cambia de sesión · /undo y /redo revierten o restauran un turno" + sep + "·   escribe /NOMBRE para invocar un skill de .agents/skills, .claude/skills…" + sep + "·   /comandos lista los comandos propios de .agents/commands, .claude/commands…; /NOMBRE [args] los ejecuta (Tab los completa)" + sep + "·   /diff muestra el estado y el diff de git · /review lo revisa con el agente plan · /mode [read-only|ask|auto|full] cambia los permisos de la sesión" + sep + "·   /editor [texto] redacta el mensaje en $EDITOR y lo envía al cerrar" + sep + "·   /btw PREGUNTA responde sin contexto ni historial · /summary resume la sesión de forma estructurada"
 
 fn tui_wait_row(text: &String, width: Int) -> String ! alloc
     tui_split_row(&("  " + text), &(tui_dim() + "Ctrl-C cancela" + tui_reset()), width)
@@ -2003,6 +2005,95 @@ fn tui_skills_text() -> String ! io, alloc
         i = i + 1
     out
 
+# Id de sesión temporal (consulta lateral, resumen): no se reutiliza ni queda tras la consulta.
+fn tui_temp_sid(sid: &String, tag: &String) -> String ! io, alloc
+    base = sid
+    if str_len(&base) > 40
+        base = str_slice(&base, 0, 40)
+    base + "-" + tag + "-" + int_to_str(now_ms())
+
+# Copia el historial de una sesión a otra (la consulta lateral parte del mismo contexto).
+fn tui_session_copy(src: &String, dst: &String) -> Int ! io, alloc
+    msgs = session_load(&src)
+    if sk_sl_len(&msgs) == 0
+        return 0
+    if session_save(&dst, &msgs) != 0
+        return 0
+    1
+
+# Lanza `supercoder run` en una sesión aparte y devuelve su respuesta en texto.
+# La salida del hijo no se guarda en el historial de la TUI: solo se muestra.
+fn tui_side_answer(prompt: &String, run_sid: &String, cont: Int, model: &String, mode: &String, ui_sid: &String) -> String ! io, alloc
+    args = sk_sl_new()
+    _a0 = sk_sl_push(&mut args, "run")
+    _a1 = sk_sl_push(&mut args, "--session")
+    _a2 = sk_sl_push(&mut args, run_sid.dup())
+    _a3 = sk_sl_push(&mut args, "--model")
+    _a4 = sk_sl_push(&mut args, model.dup())
+    # La consulta lateral no debe cambiar el modo guardado de la sesión principal.
+    _a5 = sk_sl_push(&mut args, "--mode")
+    _a6 = sk_sl_push(&mut args, mode.dup())
+    if cont != 0
+        _a7 = sk_sl_push(&mut args, "--continue")
+    _a8 = sk_sl_push(&mut args, "--")
+    _a9 = sk_sl_push(&mut args, prompt.dup())
+    bin = tui_binary()
+    h = child_start(&bin, &args)
+    if h < 0
+        return ""
+    out = ""
+    nl = char_to_str(10)
+    t0 = now_ms()
+    last = t0
+    go = 1
+    while go != 0
+        _d = tui_draw_stream(ui_sid, &tui_wait_text(now_ms() - t0), model, &"", &"")
+        ln = child_read_line_idle(h, 700)
+        if str_eq(ln, "") != 0
+            # Sin respuesta durante dos minutos: se corta en vez de esperar sin fin.
+            if now_ms() - last > 120000
+                _k = child_kill(h)
+                go = 0
+        elsif str_eq(ln, char_to_str(4)) != 0
+            go = 0
+        else
+            last = now_ms()
+            out = out + ln + nl
+    _f = child_finish(h)
+    r = sk_trim(&out)
+    if str_len(&r) == 0
+        return ""
+    r
+
+# `/btw`: pregunta lateral sin contexto previo, en una sesión desechable.
+fn tui_btw_text(question: &String, sid: &String, model: &String) -> String ! io, alloc
+    if str_len(question) == 0
+        return "· usa /btw PREGUNTA para una consulta rápida sin contexto"
+    temp = tui_temp_sid(&sid, &"btw")
+    text = tui_side_answer(&question, &temp, 0, &model, &"ask", &sid)
+    _del = session_delete(&temp)
+    _log = ev_tui_log_remove(&temp)
+    if str_len(&text) == 0
+        return "· la pregunta lateral no devolvió respuesta"
+    "· btw" + char_to_str(10) + text
+
+# `/summary`: resumen estructurado de la sesión, con una copia para no ensuciar el historial.
+fn tui_summary_prompt() -> String
+    "Resume la sesión hasta ahora en español y de forma estructurada, sin usar herramientas ni modificar ficheros. Usa estas secciones: Objetivo, Hecho, Ficheros, Estado, Pendiente. En Ficheros cita las rutas reales que aparezcan en la conversación, con linea cuando la conozcas (ruta:linea). Sé concreto y breve."
+
+fn tui_summary_text(sid: &String, model: &String) -> String ! io, alloc
+    if session_turns(&sid) == 0
+        return "· la sesión está vacía; no hay nada que resumir"
+    temp = tui_temp_sid(&sid, &"sum")
+    if tui_session_copy(&sid, &temp) == 0
+        return "· no se pudo preparar el resumen"
+    text = tui_side_answer(&tui_summary_prompt(), &temp, 1, &model, &"read-only", &sid)
+    _del = session_delete(&temp)
+    _log = ev_tui_log_remove(&temp)
+    if str_len(&text) == 0
+        return "· el resumen no devolvió respuesta"
+    "· resumen de la sesión" + char_to_str(10) + text
+
 # Compacta a mano la sesión: lanza `supercoder compact` y devuelve su mensaje.
 fn tui_compact_text(sid: &String) -> String ! io, alloc
     args = sk_sl_new()
@@ -2291,6 +2382,19 @@ fn tui_loop_go(sid_in: &String, turn: Int, model: String, rw: Int, armed: Int, v
             current_armed = 0
         elsif str_eq(command_line, "/memory") != 0
             _mm = ev_tui_log_add(&sid, &tui_memory_text())
+            _d = tui_draw_session(&sid, &current_model)
+            current_armed = 0
+        elsif str_eq(command_line, "/btw") != 0
+            _bt = ev_tui_log_add(&sid, &tui_btw_text(&"", &sid, &current_model))
+            _d = tui_draw_session(&sid, &current_model)
+            current_armed = 0
+        elsif tui_starts(&command_line, &"/btw ") != 0
+            question = sk_trim(&str_slice(&command_line, 5, str_len(&command_line)))
+            _bt = ev_tui_log_add(&sid, &tui_btw_text(&question, &sid, &current_model))
+            _d = tui_draw_session(&sid, &current_model)
+            current_armed = 0
+        elsif str_eq(command_line, "/summary") != 0
+            _sm = ev_tui_log_add(&sid, &tui_summary_text(&sid, &current_model))
             _d = tui_draw_session(&sid, &current_model)
             current_armed = 0
         elsif str_eq(command_line, "/compact") != 0
