@@ -4,6 +4,7 @@
 import "salkit/fsx.sal"
 import "salkit/strbuf.sal"
 import "src/agent/ctx.sal"
+import "src/memory.sal"
 import "src/skills.sal"
 import "src/util.sal"
 
@@ -46,4 +47,7 @@ fn prompt_build(c: &Ctx, extra: &String) -> String ! io, alloc
     sk = skills_prompt()
     if str_len(sk) > 0
         out = out + nl + nl + sk
+    mem = memory_prompt()
+    if str_len(mem) > 0
+        out = out + nl + nl + mem
     out + nl + nl + prompt_env(c)

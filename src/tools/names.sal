@@ -43,8 +43,12 @@ fn tool_canon(name: &String) -> String ! alloc
         return "bash"
     if str_eq(n, "execute") != 0
         return "bash"
+    if str_eq(n, "remember") != 0
+        return "memory"
+    if str_eq(n, "recall") != 0
+        return "memory"
     n
 
 # Todas las herramientas registradas (las de fases posteriores se añaden aquí).
 fn tools_all_names() -> String ! alloc
-    tools_base_names() + ",todowrite,todoread,skill,task,question"
+    tools_base_names() + ",todowrite,todoread,skill,task,question,memory"

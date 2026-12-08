@@ -1,0 +1,254 @@
+# Memoria del usuario entre sesiones: entradas duraderas (texto, etiquetas, fecha) guardadas
+# fuera del proyecto, en <home>/memory.jsonl, una por línea.
+#
+# <home> = $SUPERCODER_HOME, o $HOME/.local/share/supercoder, o /var/supercoder (soso).
+# El prompt de sistema incluye las más recientes; el modelo guarda y busca con la herramienta
+# `memory`, y el usuario las ve con `supercoder memory` o `/memory` en la TUI.
+
+import "salkit/fsx.sal"
+import "salkit/json.sal"
+import "salkit/strbuf.sal"
+import "src/session.sal"
+import "src/tools/common.sal"
+import "src/util.sal"
+
+# Máximo de entradas guardadas y de caracteres que se inyectan en el prompt.
+fn memory_max_entries() -> Int
+    200
+
+fn memory_prompt_budget() -> Int
+    3000
+
+fn memory_prompt_entries() -> Int
+    20
+
+struct MemEntry
+    text: String
+    tags: String
+    created: Int
+
+struct Memory
+    entries: List[MemEntry]
+
+fn memory_file() -> String ! io, alloc
+    session_home() + "/memory.jsonl"
+
+fn mem_copy(e: &MemEntry) -> MemEntry ! alloc
+    MemEntry(e.text.dup(), e.tags.dup(), e.created)
+
+# Texto plano de una entrada: lo que se busca y se pinta.
+fn mem_plain(e: &MemEntry) -> String ! alloc
+    if str_len(&e.tags) > 0
+        return "[" + e.tags + "] " + e.text
+    e.text.dup()
+
+# 1 si `needle` aparece en la entrada (texto o etiquetas), sin distinguir mayúsculas.
+fn mem_has(e: &MemEntry, needle: &String) -> Int ! alloc
+    if str_len(needle) <= 0
+        return 0
+    if sk_contains(&sk_lower(&mem_plain(e)), &sk_lower(needle)) != 0
+        return 1
+    0
+
+fn mem_line(e: &MemEntry) -> String ! alloc
+    jb_obj(&(jb_kv(&"text", &json_quote(&e.text)) + "," + jb_kv(&"tags", &json_quote(&e.tags)) + "," + jb_kv(&"created", &int_to_str(e.created))))
+
+fn mem_parse(line: &String) -> MemEntry ! alloc
+    d = json_parse(line)
+    if json_ok(&d) == 0
+        return MemEntry("", "", 0)
+    r = json_root(&d)
+    if json_is_object(&d, r) == 0
+        return MemEntry("", "", 0)
+    MemEntry(json_get_str(&d, r, &"text"), json_get_str(&d, r, &"tags"), json_get_int(&d, r, &"created"))
+
+# Carga el fichero; las líneas inválidas o vacías se ignoran.
+fn memory_load() -> Memory ! io, alloc
+    out = List.new[MemEntry]()
+    raw = fsx_read_text(&memory_file())
+    n = str_len(&raw)
+    i = 0
+    while i < n
+        end = i
+        while end < n
+            if str_char(&raw, end) == 10
+                break
+            end = end + 1
+        line = str_slice(&raw, i, end)
+        if str_len(sk_trim(&line)) > 0
+            e = mem_parse(&line)
+            if str_len(&e.text) > 0
+                _p = out.push(e)
+        i = end + 1
+    Memory(out)
+
+method Memory.save(&self) -> Int ! io, alloc
+    lines = sk_sl_new()
+    i = 0
+    while i < self.entries.len()
+        _x = sk_sl_push(&mut lines, mem_line(self.entries.get(i)))
+        i = i + 1
+    fsx_write(&memory_file(), &(sk_join(&lines, &char_to_str(10)) + char_to_str(10)))
+
+# Índice de la entrada con ese texto exacto, o -1.
+method Memory.find_exact(&self, text: &String) -> Int ! alloc
+    i = self.entries.len() - 1
+    while i >= 0
+        if str_eq(&self.entries.get(i).text, text) != 0
+            return i
+        i = i - 1
+    -1
+
+# Guarda una entrada nueva (no duplica textos idénticos) y devuelve 1 si la añadió.
+method Memory.add(&mut self, text: &String, tags: &String) -> Int ! io, alloc
+    clean = sk_trim(&text)
+    if str_len(&clean) <= 0
+        return 0
+    if self.find_exact(&clean) >= 0
+        return 0
+    _p = self.entries.push(MemEntry(clean, sk_trim(&tags), now_ms()))
+    if self.entries.len() > memory_max_entries()
+        kept = List.new[MemEntry]()
+        i = 1
+        while i < self.entries.len()
+            _q = kept.push(mem_copy(self.entries.get(i)))
+            i = i + 1
+        self.entries = kept
+    1
+
+method Memory.remove(&mut self, query: &String) -> Int ! alloc
+    kept = List.new[MemEntry]()
+    n = 0
+    i = 0
+    while i < self.entries.len()
+        e = self.entries.get(i)
+        if mem_has(e, &query) != 0
+            n = n + 1
+        else
+            _p = kept.push(mem_copy(e))
+        i = i + 1
+    self.entries = kept
+    n
+
+# Entradas que contienen alguna palabra de `query`, las más relevantes primero
+# (número de palabras encontradas y, a igualdad, la más reciente).
+method Memory.search(&self, query: &String, limit: Int) -> List[MemEntry] ! alloc
+    words = sk_split_char(&sk_lower(&query), 32)
+    idxs = List.new[Int]()
+    scores = List.new[Int]()
+    i = 0
+    while i < self.entries.len()
+        e = self.entries.get(i)
+        score = 0
+        j = 0
+        while j < sk_sl_len(&words)
+            if mem_has(e, sk_sl_get(&words, j)) != 0
+                score = score + 1
+            j = j + 1
+        if score > 0
+            at = idxs.len()
+            _a = idxs.push(i)
+            _b = scores.push(score)
+            # Inserción ordenada: puntuación mayor delante; con la misma, la más reciente.
+            k = at
+            while k > 0
+                prev = scores.get(k - 1)
+                stop = 0
+                if prev > score
+                    stop = 1
+                elsif prev == score
+                    if self.entries.get(idxs.get(k - 1)).created >= e.created
+                        stop = 1
+                if stop != 0
+                    break
+                _c = idxs.set(k, idxs.get(k - 1))
+                _d = scores.set(k, scores.get(k - 1))
+                _e = idxs.set(k - 1, i)
+                _f = scores.set(k - 1, score)
+                k = k - 1
+            if idxs.len() > limit
+                _g = idxs.pop()
+                _h = scores.pop()
+        i = i + 1
+    out = List.new[MemEntry]()
+    j = 0
+    while j < idxs.len()
+        _k = out.push(mem_copy(self.entries.get(idxs.get(j))))
+        j = j + 1
+    out
+
+# Las `limit` entradas más recientes, de la más nueva a la más vieja.
+method Memory.recent(&self, limit: Int) -> List[MemEntry] ! alloc
+    out = List.new[MemEntry]()
+    i = self.entries.len() - 1
+    while i >= 0
+        if out.len() >= limit
+            break
+        _p = out.push(mem_copy(self.entries.get(i)))
+        i = i - 1
+    out
+
+fn mem_list_text(entries: &List[MemEntry]) -> String ! alloc
+    if entries.len() == 0
+        return ""
+    out = sk_sl_new()
+    i = 0
+    while i < entries.len()
+        _p = sk_sl_push(&mut out, "- " + mem_plain(entries.get(i)))
+        i = i + 1
+    sk_join(&out, &char_to_str(10))
+
+# Sección del prompt de sistema con las memorias recientes ("" si no hay ninguna).
+fn memory_prompt() -> String ! io, alloc
+    m = memory_load()
+    if m.entries.len() == 0
+        return ""
+    nl = char_to_str(10)
+    lines = sk_sl_new()
+    used = 0
+    i = m.entries.len() - 1
+    while i >= 0
+        if lines.len() >= memory_prompt_entries()
+            break
+        line = "- " + mem_plain(m.entries.get(i))
+        if used + str_len(&line) > memory_prompt_budget()
+            break
+        used = used + str_len(&line)
+        _p = sk_sl_push(&mut lines, line)
+        i = i - 1
+    "# User memory" + nl + "Durable notes about the user saved from earlier sessions. Use them when they are relevant. When the user states a lasting preference, decision or personal fact, save it with the memory tool (action \"add\"); never save secrets or transient details." + nl + sk_join(&lines, &nl)
+
+# Entrada de la herramienta: add exige `text`; search y remove, `query`.
+fn tool_memory(c: &Ctx, d: &JsonDoc, a: Int) -> ToolResult ! io, alloc
+    action = sk_lower(&sk_trim(&arg_str(d, a, &"action,op", "")))
+    m = memory_load()
+    if str_eq(&action, "add") != 0
+        text = sk_trim(&arg_str(d, a, &"text,content,memory", ""))
+        if str_len(&text) <= 0
+            return tr_err(&"memory add needs a text")
+        tags = sk_trim(&arg_str(d, a, &"tags,tag", ""))
+        if m.add(&text, &tags) == 0
+            return tr_ok(&("Already in user memory: " + text), &"Memory unchanged")
+        _s = m.save()
+        return tr_ok(&("Saved to user memory: " + text), &"Memory saved")
+    if str_eq(&action, "search") != 0
+        query = sk_trim(&arg_str(d, a, &"query,q,text", ""))
+        if str_len(&query) <= 0
+            return tr_err(&"memory search needs a query")
+        text = mem_list_text(&m.search(&query, 10))
+        if str_len(&text) == 0
+            return tr_ok(&("No memories match: " + query), &"Memory search")
+        return tr_ok(&text, &"Memory search")
+    if str_eq(&action, "remove") != 0
+        query = sk_trim(&arg_str(d, a, &"query,q,text", ""))
+        if str_len(&query) <= 0
+            return tr_err(&"memory remove needs a query")
+        n = m.remove(&query)
+        _s = m.save()
+        return tr_ok(&("Removed " + int_to_str(n) + " memory entries."), &"Memory updated")
+    if str_eq(&action, "list") != 0
+        text = mem_list_text(&m.recent(20))
+        if str_len(&text) == 0
+            return tr_ok(&"User memory is empty.", &"Memory list")
+        return tr_ok(&text, &"Memory list")
+    tr_err(&"Unknown memory action. Use add, search, remove or list.")

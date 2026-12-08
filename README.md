@@ -55,7 +55,7 @@ El historial completo se guarda en `$SUPERCODER_HOME/sessions/<id>/messages.json
 
 ### Herramientas
 
-`read` (líneas numeradas, directorios, imágenes; si el fichero no existe sugiere nombres parecidos), `write`, `edit` (texto exacto, tolera la sangría y los finales CRLF, `replaceAll`; devuelve un fragmento del resultado y, si falla, dónde aparece la primera línea), `multiedit` (varias sustituciones atómicas en un fichero), `list`, `glob`, `grep` (regex o literal, `include`, `ignoreCase`, `context`), `bash` (timeout, salida recortada; un proceso en segundo plano no bloquea la orden), `todowrite`/`todoread`, `skill` y `task` (subagentes). Los esquemas JSON se envían al modelo y los argumentos se validan; los errores vuelven al modelo para que corrija.
+`read` (líneas numeradas, directorios, imágenes; si el fichero no existe sugiere nombres parecidos), `write`, `edit` (texto exacto, tolera la sangría y los finales CRLF, `replaceAll`; devuelve un fragmento del resultado y, si falla, dónde aparece la primera línea), `multiedit` (varias sustituciones atómicas en un fichero), `list`, `glob`, `grep` (regex o literal, `include`, `ignoreCase`, `context`), `bash` (timeout, salida recortada; un proceso en segundo plano no bloquea la orden), `todowrite`/`todoread`, `skill`, `memory` y `task` (subagentes). Los esquemas JSON se envían al modelo y los argumentos se validan; los errores vuelven al modelo para que corrija.
 
 ### Skills
 
@@ -65,6 +65,12 @@ Un skill es una carpeta con un `SKILL.md` (frontmatter `name`, `description`, y 
 2. el directorio del usuario: `~/.agents/skills`, `~/.supercoder/skills`, `~/.config/opencode/skills`, `~/.claude/skills` (se siguen los enlaces simbólicos).
 
 El prompt de sistema lista cada skill con su descripción (recortada) y el modelo lo carga con la herramienta `skill` antes de empezar la tarea: recibe el cuerpo, el directorio base y los ficheros que lo acompañan, que puede leer sin pedir permiso. El usuario también puede invocar uno escribiendo `/nombre argumentos` al principio del prompt (`$ARGUMENTS` se sustituye en el cuerpo). `supercoder skills` los lista; las reglas `permission.skill` permiten `allow`/`ask`/`deny` por nombre.
+
+### Memoria de usuario
+
+Las notas duraderas sobre el usuario (preferencias, decisiones, datos personales) se guardan entre sesiones en `$SUPERCODER_HOME/memory.jsonl`, una entrada por línea con texto, etiquetas y fecha. Las más recientes (hasta 20, con presupuesto de 3000 caracteres) se inyectan en el prompt de sistema bajo `# User memory`, así que cualquier proyecto y cualquier sesión las ve.
+
+El modelo las gestiona con la herramienta `memory`: `add` guarda una nota (no duplica textos idénticos y conserva las 200 últimas), `search` busca por palabras en el texto y las etiquetas, `list` muestra las recientes y `remove` borra las que contienen una consulta. También hay `supercoder memory [add TEXTO | search CONSULTA | remove CONSULTA]` y, en la TUI, `/memory`. No se guardan secretos.
 
 ## Permisos
 

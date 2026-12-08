@@ -3,6 +3,7 @@ import "salkit/strbuf.sal"
 import "salkit/int.sal"
 import "src/agent/run.sal"
 import "src/agents.sal"
+import "src/memory.sal"
 import "src/session.sal"
 import "src/skills.sal"
 import "src/tui.sal"
@@ -11,7 +12,7 @@ fn version_str() -> String
     "supercoder-sal 0.5.0"
 
 fn usage() -> String ! alloc
-    "uso: supercoder run [--format json] [--session ID] [--continue] [--max-turns N] [--model MODELO] [--agent NOMBRE] [--interactive] [--yes] [--osc7501] [--file RUTA]... PROMPT" + char_to_str(10) + "     supercoder session list" + char_to_str(10) + "     supercoder agents" + char_to_str(10) + "     supercoder skills" + char_to_str(10) + "     supercoder tool NOMBRE JSON [--yes]" + char_to_str(10) + "     supercoder --version"
+    "uso: supercoder run [--format json] [--session ID] [--continue] [--max-turns N] [--model MODELO] [--agent NOMBRE] [--interactive] [--yes] [--osc7501] [--file RUTA]... PROMPT" + char_to_str(10) + "     supercoder session list" + char_to_str(10) + "     supercoder agents" + char_to_str(10) + "     supercoder skills" + char_to_str(10) + "     supercoder memory [add TEXTO | search CONSULTA | remove CONSULTA]" + char_to_str(10) + "     supercoder tool NOMBRE JSON [--yes]" + char_to_str(10) + "     supercoder --version"
 
 # 1 si `a` es una opción que lleva valor.
 fn flag_takes_value(a: &String) -> Int
@@ -113,6 +114,45 @@ fn cmd_skills() -> Int ! io, alloc
         w = Fd.new(1).write_str(&("(sin skills)" + char_to_str(10)))
     0
 
+# Memoria del usuario: listar, añadir, buscar o borrar entradas (sin usar el modelo).
+fn cmd_memory() -> Int ! io, alloc
+    m = memory_load()
+    verb = ""
+    if argc() >= 3
+        verb = argv(2)
+    rest = ""
+    if argc() >= 4
+        rest = argv(3)
+    if str_eq(&verb, "add") != 0
+        if str_len(sk_trim(&rest)) == 0
+            w = Fd.new(2).write_str(&("uso: supercoder memory add TEXTO" + char_to_str(10)))
+            return 2
+        if m.add(&rest, &"") == 0
+            w = Fd.new(1).write_str(&("ya estaba en memoria" + char_to_str(10)))
+            return 0
+        _s = m.save()
+        w = Fd.new(1).write_str(&("guardado en " + memory_file() + char_to_str(10)))
+        return 0
+    if str_eq(&verb, "remove") != 0
+        if str_len(sk_trim(&rest)) == 0
+            w = Fd.new(2).write_str(&("uso: supercoder memory remove CONSULTA" + char_to_str(10)))
+            return 2
+        n = m.remove(&rest)
+        _s = m.save()
+        w = Fd.new(1).write_str(&(int_to_str(n) + " entradas borradas" + char_to_str(10)))
+        return 0
+    entries = m.recent(50)
+    if str_eq(&verb, "search") != 0
+        if str_len(sk_trim(&rest)) == 0
+            w = Fd.new(2).write_str(&("uso: supercoder memory search CONSULTA" + char_to_str(10)))
+            return 2
+        entries = m.search(&rest, 50)
+    text = mem_list_text(&entries)
+    if str_len(&text) == 0
+        text = "(memoria vacía)"
+    w = Fd.new(1).write_str(&(text + char_to_str(10)))
+    0
+
 fn cmd_tool() -> Int ! io, alloc
     if argc() < 4
         w = Fd.new(2).write_str(&("uso: supercoder tool NOMBRE JSON [--yes]" + char_to_str(10)))
@@ -145,6 +185,8 @@ fn main() -> Int ! io, alloc
         return cmd_run()
     if str_eq(a1, "skills") != 0
         return cmd_skills()
+    if str_eq(a1, "memory") != 0
+        return cmd_memory()
     if str_eq(a1, "tool") != 0
         return cmd_tool()
     if str_eq(a1, "session") != 0

@@ -15,6 +15,7 @@ import "src/tools/todo.sal"
 import "src/tools/task.sal"
 import "src/tools/question.sal"
 import "src/agents.sal"
+import "src/memory.sal"
 import "src/skills.sal"
 import "src/perm.sal"
 import "src/agent/ctx.sal"
@@ -57,6 +58,8 @@ fn tool_required(canon: &String) -> String
         return "prompt"
     if str_eq(canon, "question") != 0
         return "question"
+    if str_eq(canon, "memory") != 0
+        return "action"
     ""
 
 # ---------------------------------------------------------------- esquemas
@@ -104,6 +107,8 @@ fn tdef_for(canon: &String) -> String ! io, alloc
         return tdef(&"question", &"Ask the user for missing information or a decision and wait for their answer. Use only when needed.", &(tprop(&"question", &"string", &"The question to ask") + "," + options), &"question")
     if str_eq(canon, "skill") != 0
         return tdef(&"skill", &"Load a skill: specialized instructions for a kind of task. The available skills and when to use them are listed in the system prompt.", &(tprop(&"name", &"string", &"Name of the skill to load") + "," + tprop(&"arguments", &"string", &"Optional arguments for the skill (replaces $ARGUMENTS in its instructions)")), &"name")
+    if str_eq(canon, "memory") != 0
+        return tdef(&"memory", &"Durable memory about the user that persists across sessions and is injected into the system prompt. Use action 'add' when the user states a lasting preference, decision or personal fact; 'search' or 'list' before a task that may depend on earlier context; 'remove' to delete an outdated note. Never store secrets.", &(tprop(&"action", &"string", &"add, search, list or remove") + "," + tprop(&"text", &"string", &"The note to save (action add)") + "," + tprop(&"tags", &"string", &"Optional comma-separated tags, e.g. 'preferences,editor' (action add)") + "," + tprop(&"query", &"string", &"Words to search for or to remove (actions search and remove)")), &"action")
     ""
 
 # Esquema del parámetro `edits` de multiedit (array de objetos).
@@ -218,4 +223,6 @@ fn tool_exec(c: &mut Ctx, name: &String, args_text: &String) -> ToolResult ! io,
         return tool_task(c, &d, a)
     if str_eq(canon, "question") != 0
         return tool_question(c, &d, a)
+    if str_eq(canon, "memory") != 0
+        return tool_memory(c, &d, a)
     tr_err(&("Tool '" + canon + "' is not implemented"))
