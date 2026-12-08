@@ -35,4 +35,18 @@ fn main() -> Int ! io, alloc
     last = pw.len() - 1
     f = f + ck_int(tui_cells(&pw.get(last)) <= 40, 1, 23)
     f = f + ck_contains(&pw.get(last), &"S permitir", 24)
+    # Ratón: coordenadas, número de opción y marca de elección.
+    f = f + ck_int(tui_mouse_y(&"mouse:12:5"), 5, 25)
+    f = f + ck_int(tui_mouse_y(&"mouse:120:40"), 40, 26)
+    f = f + ck_int(tui_option_no(&"?   3. tercera"), 3, 27)
+    f = f + ck_int(tui_option_no(&"? pregunta"), 0, 28)
+    f = f + ck_int(tui_pick_of(&tui_pick_marker(2)), 2, 29)
+    f = f + ck_int(tui_pick_of(&"2"), 0, 30)
+    # Autocompletado con Tab: comando único, prefijo común y sin candidatos.
+    f = f + ck_str(&tui_complete_token(&"/he"), &"/help", 34)
+    f = f + ck_str(&tui_complete_token(&"/mod"), &"/model", 35)
+    f = f + ck_str(&tui_complete_token(&"hola"), &"", 36)
+    ed = tui_complete(&"texto /he", 9)
+    f = f + ck_str(&ed.text, &"texto /help", 37)
+    f = f + ck_int(ed.cursor, 11, 38)
     f

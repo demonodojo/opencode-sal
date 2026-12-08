@@ -27,6 +27,7 @@ import "salkit/fsx.sal"
 import "salkit/strbuf.sal"
 import "salkit/int.sal"
 import "src/provider/claude.sal"
+import "src/util.sal"
 
 # Configuración leída del directorio de trabajo: se guarda el texto y se parsea bajo demanda.
 struct Cfg
@@ -36,6 +37,14 @@ fn cfg_load() -> Cfg ! io, alloc
     local = ".supercoder/supercoder.json"
     if fsx_is_file(&local) != 0
         return Cfg(fsx_read_text(&local))
+    # El fichero del proyecto manda sobre la configuración global del usuario.
+    if fsx_is_file(&"supercoder.json") != 0
+        return Cfg(fsx_read_text(&"supercoder.json"))
+    home = home_dir()
+    if str_len(home) > 0
+        home_cfg = home + "/.supercoder/supercoder.json"
+        if fsx_is_file(&home_cfg) != 0
+            return Cfg(fsx_read_text(&home_cfg))
     Cfg(fsx_read_text(&"supercoder.json"))
 
 fn cfg_raw(c: &Cfg) -> &String

@@ -43,10 +43,10 @@ fn tui_reset() -> String ! alloc
     tui_esc(&"[0m")
 
 fn tui_cyan() -> String ! alloc
-    tui_esc(&"[36m")
+    tui_esc(&"[38;5;80m")
 
 fn tui_green() -> String ! alloc
-    tui_esc(&"[32m")
+    tui_esc(&"[38;5;114m")
 
 fn tui_blue() -> String ! alloc
     tui_esc(&"[38;5;81m")
@@ -107,6 +107,178 @@ fn tui_min(a: Int, b: Int) -> Int
     else
         b
 
+# Prefijo común de `a` y `b`.
+fn tui_common_prefix(a: &String, b: &String) -> String ! alloc
+    n = tui_min(str_len(a), str_len(b))
+    i = 0
+    while i < n
+        if str_char(a, i) != str_char(b, i)
+            return str_slice(a, 0, i)
+        i = i + 1
+    str_slice(a, 0, n)
+
+# Comandos que se pueden completar con Tab.
+fn tui_commands() -> List[String] ! alloc
+    out = List.new[String]()
+    _a = out.push("/help".dup())
+    _b = out.push("/models".dup())
+    _c = out.push("/model".dup())
+    _d = out.push("/exit".dup())
+    _e = out.push("/quit".dup())
+    out
+
+# Comando (o prefijo común de los candidatos) para `token`, o "" si no hay ninguno.
+fn tui_complete_token(token: &String) -> String ! alloc
+    if str_len(token) < 1
+        return ""
+    if str_char(token, 0) != 47
+        return ""
+    cmds = tui_commands()
+    best = ""
+    i = 0
+    while i < cmds.len()
+        cmd = cmds.get(i)
+        if tui_starts(cmd, token) != 0
+            if str_len(&best) == 0
+                best = cmd.dup()
+            else
+                best = tui_common_prefix(&best, cmd)
+        i = i + 1
+    if str_eq(&best, token) != 0
+        return ""
+    best
+
+# Índice del byte donde empieza la palabra que acaba en el cursor.
+fn tui_token_start(s: &String, cur: Int) -> Int ! alloc
+    i = cur
+    while i > 0
+        if str_char(s, i - 1) == 32
+            return i
+        i = i - 1
+    0
+
+# Texto y cursor tras completar la palabra bajo el cursor con Tab.
+fn tui_complete(line: &String, cur: Int) -> TuiEdit ! alloc
+    start = tui_token_start(line, cur)
+    token = str_slice(line, start, cur)
+    done = tui_complete_token(&token)
+    if str_len(&done) == 0
+        return TuiEdit(line.dup(), cur)
+    rest = str_slice(line, cur, str_len(line))
+    TuiEdit(str_slice(line, 0, start) + done + rest, start + str_len(&done))
+
+# Vista del compositor: el texto que se pinta (recortado alrededor del cursor) y la columna
+# visible en la que queda el cursor.
+struct TuiComposer
+    text: String
+    column: Int
+
+# Línea editada y nueva posición del cursor (p. ej. tras completar con Tab).
+struct TuiEdit
+    text: String
+    cursor: Int
+
+# Celdas visibles del texto tecleado hasta el byte `end`; un marcador 31 se pinta «[Image]».
+fn tui_input_cells(s: &String, end: Int) -> Int ! alloc
+    i = 0
+    cells = 0
+    while i < end
+        c = str_char(s, i)
+        if c == 31
+            cells = cells + 7
+        elsif c < 128
+            cells = cells + 1
+        elsif c >= 192
+            cells = cells + 1
+        i = i + 1
+    cells
+
+# Índice del byte que deja `want` celdas visibles a su izquierda.
+fn tui_input_index(s: &String, want: Int) -> Int ! alloc
+    i = 0
+    cells = 0
+    n = str_len(s)
+    while i < n
+        c = str_char(s, i)
+        add = 1
+        if c == 31
+            add = 7
+        elsif c >= 128
+            if c < 192
+                add = 0
+        if cells + add > want
+            break
+        cells = cells + add
+        i = i + 1
+    i
+
+fn tui_input_render(s: &String, start: Int, end: Int) -> String ! alloc
+    part = str_slice(s, start, end)
+    sk_replace_all(&part, &char_to_str(31), &"[Image]")
+
+# Recorta lo tecleado a `room` celdas manteniendo siempre el cursor a la vista.
+fn tui_composer_view(line: &String, cur: Int, room: Int) -> TuiComposer ! alloc
+    n = str_len(line)
+    if cur < 0
+        cur = 0
+    if cur > n
+        cur = n
+    total = tui_input_cells(line, n)
+    cur_cells = tui_input_cells(line, cur)
+    if total <= room
+        return TuiComposer(tui_input_render(line, 0, n), cur_cells)
+    start_cells = total - room
+    if cur_cells < start_cells
+        start_cells = cur_cells
+    if cur_cells - start_cells >= room
+        start_cells = cur_cells - room + 1
+    if start_cells < 0
+        start_cells = 0
+    start = tui_input_index(line, start_cells)
+    end = tui_input_index(line, start_cells + room)
+    TuiComposer(tui_input_render(line, start, end), cur_cells - tui_input_cells(line, start))
+
+# Índice del carácter siguiente a `i` (los bytes de continuación UTF-8 no cuentan).
+fn tui_char_next(s: &String, i: Int) -> Int ! alloc
+    n = str_len(s)
+    j = i + 1
+    while j < n
+        b = str_char(s, j)
+        cont = 0
+        if b >= 128
+            if b < 192
+                cont = 1
+        if cont != 0
+            j = j + 1
+        else
+            break
+    j
+
+fn tui_insert(s: &String, cur: Int, piece: &String) -> String ! alloc
+    str_slice(s, 0, cur) + piece + str_slice(s, cur, str_len(s))
+
+fn tui_cut(s: &String, start: Int, end: Int) -> String ! alloc
+    str_slice(s, 0, start) + str_slice(s, end, str_len(s))
+
+# Imágenes (marcadores 31) que hay entre `start` y `end`.
+fn tui_image_count_range(s: &String, start: Int, end: Int) -> Int ! alloc
+    i = start
+    n = 0
+    while i < end
+        if str_char(s, i) == 31
+            n = n + 1
+        i = i + 1
+    n
+
+# Descarta los últimos `n` adjuntos, igual que sus marcadores de la línea.
+fn tui_drop_images(images: &mut List[String], n: Int) -> Int ! io, alloc
+    while n > 0
+        if images.len() > 0
+            path = images.pop()
+            _r = clipboard_remove(&path)
+        n = n - 1
+    0
+
 # Recorta `s` (texto sin ANSI) a `w` celdas sin partir caracteres; añade «…» si sobra.
 fn tui_clip_plain(s: &String, w: Int) -> String ! alloc
     if tui_cells(s) <= w
@@ -157,9 +329,18 @@ fn tui_enter() -> Int ! io, alloc
     Fd.new(1).write_str(&tui_esc(&"[?1049h"))
 
 fn tui_leave(raw: Int) -> Int ! io, alloc
+    _m = tui_mouse_off()
     _w = Fd.new(1).write_str(&(tui_esc(&"[?25h") + tui_esc(&"[?1049l")))
     _r = tui_tty_off(raw)
     0
+
+# Ratón en modo SGR: solo pulsaciones, sin arrastre ni movimiento, y solo mientras hay una
+# pregunta abierta. Fuera de ella se apaga para no romper la selección de texto del terminal.
+fn tui_mouse_on() -> Int ! io, alloc
+    Fd.new(1).write_str(&(tui_esc(&"[?1000h") + tui_esc(&"[?1006h")))
+
+fn tui_mouse_off() -> Int ! io, alloc
+    Fd.new(1).write_str(&(tui_esc(&"[?1000l") + tui_esc(&"[?1006l")))
 
 # Ejecuta un comando por `/bin/sh` con la entrada del terminal heredada.
 fn tui_sh(cmd: &String) -> Int ! io, alloc
@@ -252,31 +433,38 @@ fn tui_header(model: &String, offset: Int, width: Int) -> String ! alloc
     tui_split_row(&left, &right, width)
 
 fn tui_box_top(width: Int) -> String ! alloc
-    tui_cyan() + "╭" + tui_repeat(&"─", width - 2) + "╮" + tui_reset()
+    tui_dim() + "╭" + tui_repeat(&"─", width - 2) + "╮" + tui_reset()
 
 # La ayuda se recorta dejando un espacio a cada lado para que el «…» no toque la esquina.
-fn tui_box_bottom(width: Int) -> String ! alloc
-    label = "Ctrl-C cancela · Ctrl-V imagen · ↑↓ o PgUp/PgDn historial · /models modelos · exit salir"
+# Durante un turno cambia por los atajos que sí valen mientras el hijo trabaja.
+fn tui_box_bottom(width: Int, busy: Int) -> String ! alloc
+    label = "Ctrl-C cancela · Ctrl-V imagen · ↑↓ o PgUp/PgDn historial · /help ayuda · exit salir"
+    if busy != 0
+        label = "Ctrl-C cancela · escribe para encolar tu siguiente mensaje"
     room = width - 5
     if room < 1
         room = 1
     hint = " " + tui_clip_plain(&label, room) + " "
     fill = width - 3 - tui_cells(&hint)
-    tui_cyan() + "╰─" + tui_dim() + hint + tui_reset() + tui_cyan() + tui_repeat(&"─", fill) + "╯" + tui_reset()
+    tui_dim() + "╰─" + hint + tui_repeat(&"─", fill) + "╯" + tui_reset()
 
-# Fila del compositor; con la línea vacía muestra una ayuda, y si el texto no cabe su final
-# para que el cursor siga a la vista.
-fn tui_input_line(line: &String, width: Int) -> String ! alloc
+# Fila del compositor con el cursor en `cur`: con la línea vacía muestra una ayuda y, si el
+# texto no cabe, recorta por ambos lados para que el cursor siga a la vista.
+fn tui_input_line_at(line: &String, cur: Int, width: Int) -> String ! alloc
     room = width - 6
     if room < 1
         room = 1
-    shown = sk_replace_all(line, &char_to_str(31), &"[Image]")
-    if str_len(&shown) == 0
+    view = tui_composer_view(line, cur, room)
+    if str_len(&view.text) == 0
         hint = tui_clip_plain(&"escribe tu petición…", room)
-        return tui_cyan() + "│" + tui_reset() + " " + tui_blue() + tui_bold() + "❯" + tui_reset() + " " + tui_dim() + hint + tui_reset() + tui_spaces(room - tui_cells(&hint)) + " " + tui_cyan() + "│" + tui_reset()
-    if tui_cells(&shown) > room
-        shown = tui_tail_cells(&shown, room)
-    tui_cyan() + "│" + tui_reset() + " " + tui_blue() + tui_bold() + "❯" + tui_reset() + " " + shown + tui_spaces(room - tui_cells(&shown)) + " " + tui_cyan() + "│" + tui_reset()
+        return tui_dim() + "│" + tui_reset() + " " + tui_blue() + tui_bold() + "❯" + tui_reset() + " " + tui_dim() + hint + tui_reset() + tui_spaces(room - tui_cells(&hint)) + " " + tui_dim() + "│" + tui_reset()
+    pad = room - tui_cells(&view.text)
+    if pad < 0
+        pad = 0
+    tui_dim() + "│" + tui_reset() + " " + tui_blue() + tui_bold() + "❯" + tui_reset() + " " + view.text + tui_spaces(pad) + " " + tui_dim() + "│" + tui_reset()
+
+fn tui_input_line(line: &String, width: Int) -> String ! alloc
+    tui_input_line_at(line, str_len(line), width)
 
 @arena
 fn tui_draw_home(model: &String) -> Int ! io, alloc
@@ -292,13 +480,13 @@ fn tui_draw_home(model: &String) -> Int ! io, alloc
     # El logo necesita 48 celdas; en terminales estrechos se omite y queda el texto.
     if width >= 54
         _l = tui_logo(tui_center(width, 48))
-    tag = "escribe tu petición · /models cambia de modelo · exit sale"
+    tag = "escribe tu petición · /help atajos y comandos · exit sale"
     tagline = tui_clip_plain(&tag, width - 4)
     _t = tui_nl(&(tui_spaces(tui_center(width, tui_cells(&tagline))) + tui_dim() + tagline + tui_reset()))
     stamp = tui_clip_plain(&("build · " + model), width - 4)
     _m = tui_nl(&(tui_spaces(tui_center(width, tui_cells(&stamp))) + tui_dim() + stamp + tui_reset()))
     top = height - 2
-    picture = tui_cup(top, 1) + tui_box_top(width) + char_to_str(10) + tui_input_line(&"", width) + char_to_str(10) + tui_box_bottom(width)
+    picture = tui_cup(top, 1) + tui_box_top(width) + char_to_str(10) + tui_input_line(&"", width) + char_to_str(10) + tui_box_bottom(width, 0)
     _w = Fd.new(1).write_str(&picture)
     _cur = Fd.new(1).write_str(&(tui_cup(top + 1, 5) + tui_esc(&"[?25h")))
     top + 1
@@ -564,9 +752,20 @@ fn tui_spinner(ms: Int) -> String ! alloc
     start = idx * 3
     str_slice(&frames, start, start + 3)
 
-# Texto de la fila de espera: rueda y segundos transcurridos del turno.
+# Texto de la fila de espera: rueda, paso en curso (herramienta o estado) y segundos.
+fn tui_wait_text_step(ms: Int, step: &String) -> String ! alloc
+    label = "trabajando"
+    if str_len(step) > 0
+        label = tui_clip_plain(step, 32)
+    tui_cyan() + tui_spinner(ms) + tui_reset() + " " + tui_dim() + label + " · " + int_to_str(tui_secs(ms)) + " s" + tui_reset()
+
 fn tui_wait_text(ms: Int) -> String ! alloc
-    tui_cyan() + tui_spinner(ms) + tui_reset() + " " + tui_dim() + "trabajando · " + int_to_str(tui_secs(ms)) + " s" + tui_reset()
+    tui_wait_text_step(ms, &"")
+
+# Ayuda que se añade al historial con /help.
+fn tui_help_text() -> String ! alloc
+    sep = char_to_str(10)
+    "· atajos de la línea:" + sep + "·   Intro envía · ←→ mueven el cursor · Inicio/Fin (Ctrl-A/Ctrl-E)" + sep + "·   en las preguntas, un clic elige la opción" + sep + "·   el texto del terminal se puede seleccionar fuera de las preguntas" + sep + "·   Supr borra · Ctrl-W la palabra anterior · Ctrl-U hasta el inicio · Ctrl-K hasta el final" + sep + "·   ↑↓ recorren los mensajes enviados · PgUp/PgDn desplazan el historial" + sep + "·   Tab completa el comando que escribes (/he → /help)" + sep + "·   Ctrl-V pega una imagen · escribe su ruta y pulsa Intro para adjuntarla" + sep + "· comandos:" + sep + "·   /models lista los modelos · /model ID cambia de modelo · /help esta ayuda · exit sale"
 
 fn tui_wait_row(text: &String, width: Int) -> String ! alloc
     tui_split_row(&("  " + text), &(tui_dim() + "Ctrl-C cancela" + tui_reset()), width)
@@ -600,7 +799,10 @@ fn tui_frame(transcript: &String, status: &String, model: &String, offset: Int, 
     top = height - 2
     out = out + tui_cup(top, 1) + tui_box_top(width) + tui_esc(&"[K") + "\n"
     out = out + tui_input_line(draft, width) + tui_esc(&"[K") + "\n"
-    out = out + tui_box_bottom(width) + tui_esc(&"[K")
+    busy = 0
+    if str_len(status) > 0
+        busy = 1
+    out = out + tui_box_bottom(width, busy) + tui_esc(&"[K")
     out + tui_cup(top + 1, 5) + tui_esc(&"[?25h")
 
 # Omite del final las líneas anteriores al desplazamiento solicitado.
@@ -671,7 +873,7 @@ fn tui_stream_append(current: &String, piece: &String) -> String ! alloc
     marker + str_slice(&combined, start, str_len(&combined))
 
 # Eco de la línea que se está escribiendo (modo carácter: el terminal no hace eco).
-fn tui_input_echo(row: Int, line: &String, raw: Int) -> Int ! io, alloc
+fn tui_input_echo(row: Int, line: &String, cur: Int, raw: Int) -> Int ! io, alloc
     if raw == 0
         0
     else
@@ -682,8 +884,9 @@ fn tui_input_echo(row: Int, line: &String, raw: Int) -> Int ! io, alloc
         room = width - 6
         if room < 1
             room = 1
-        cells = tui_min(tui_cells(&sk_replace_all(line, &char_to_str(31), &"[Image]")), room)
-        picture = tui_cup(row, 1) + tui_input_line(line, width) + tui_esc(&"[K") + tui_cup(row, 5 + cells)
+        view = tui_composer_view(line, cur, room)
+        cells = tui_min(view.column, room)
+        picture = tui_cup(row, 1) + tui_input_line_at(line, cur, width) + tui_esc(&"[K") + tui_cup(row, 5 + cells)
         Fd.new(1).write_str(&picture)
 
 # Últimas `w` celdas de `s`, empezando en una frontera de carácter UTF-8.
@@ -764,6 +967,34 @@ fn tui_skip_esc(k: Int) -> Int ! io, alloc
         else
             tui_skip_esc(k - 1)
 
+# Lee el resto de un evento SGR (ESC [ < b ; x ; y M/m) ya consumido «ESC [ <».
+# Devuelve «mouse:x:y» para una pulsación del botón izquierdo y "" para lo demás.
+fn tui_mouse_go(b: Int, x: Int, y: Int, field: Int, n: Int) -> String ! io, alloc
+    if n <= 0
+        return ""
+    buf = bytes_new(1)
+    k = Fd.new(0).read_timeout(bytes_ptr(buf), 1, 20)
+    if k <= 0
+        return ""
+    c = bytes_get_u8(buf, 0)
+    if c == 77
+        if b != 0
+            return ""
+        return "mouse:" + int_to_str(x) + ":" + int_to_str(y)
+    if c == 109
+        return ""
+    if c == 59
+        return tui_mouse_go(b, x, y, field + 1, n - 1)
+    if c < 48
+        return ""
+    if c > 57
+        return ""
+    if field == 0
+        return tui_mouse_go(c - 48, x, y, 0, n - 1)
+    if field == 1
+        return tui_mouse_go(b, x * 10 + c - 48, y, 1, n - 1)
+    tui_mouse_go(b, x, y * 10 + c - 48, 2, n - 1)
+
 # Reconoce RePág y AvPág; descarta las demás teclas de escape.
 fn tui_escape_key() -> String ! io, alloc
     buf = bytes_new(1)
@@ -777,6 +1008,9 @@ fn tui_escape_key() -> String ! io, alloc
     if n <= 0
         return ""
     c = bytes_get_u8(buf, 0)
+    if c == 60
+        # Ratón SGR: ESC [ < b ; x ; y M
+        return tui_mouse_go(0, 0, 0, 0, 12)
     if c == 53
         _skip = tui_skip_esc(1)
         return "up"
@@ -787,6 +1021,23 @@ fn tui_escape_key() -> String ! io, alloc
         return "hist_up"
     if c == 66
         return "hist_down"
+    if c == 67
+        return "right"
+    if c == 68
+        return "left"
+    if c == 70
+        return "end"
+    if c == 72
+        return "home"
+    if c == 49
+        _skip = tui_skip_esc(1)
+        return "home"
+    if c == 52
+        _skip = tui_skip_esc(1)
+        return "end"
+    if c == 51
+        _skip = tui_skip_esc(1)
+        return "del"
     if c < 64
         _skip = tui_skip_esc(3)
     ""
@@ -898,7 +1149,32 @@ fn tui_typeahead(left: &List[String]) -> String ! alloc
         i = i + 1
     out
 
-fn tui_read_line_go(sid: &String, acc: &String, row: Int, raw: Int, model: &String, offset: Int, images: &mut List[String], allow_image: Int, vision_ok: Int) -> String ! io, alloc
+# Borra el carácter anterior al cursor (o Intro de la ruta de imagen) y sigue editando.
+fn tui_back_at(sid: &String, acc: &String, cur: Int, row: Int, raw: Int, model: &String, offset: Int, images: &mut List[String], allow_image: Int, vision_ok: Int) -> String ! io, alloc
+    if cur <= 0
+        _p = tui_input_echo(row, acc, cur, raw)
+        return tui_read_line_at(sid, acc, cur, row, raw, model, offset, images, allow_image, vision_ok)
+    start = tui_drop_go(acc, cur - 1)
+    if str_char(acc, start) == 31
+        _d = tui_drop_images(images, 1)
+    nacc = tui_cut(acc, start, cur)
+    _p = tui_input_echo(row, &nacc, start, raw)
+    tui_read_line_at(sid, &nacc, start, row, raw, model, offset, images, allow_image, vision_ok)
+
+# Borra el carácter bajo el cursor (Supr) y sigue editando.
+fn tui_del_at(sid: &String, acc: &String, cur: Int, row: Int, raw: Int, model: &String, offset: Int, images: &mut List[String], allow_image: Int, vision_ok: Int) -> String ! io, alloc
+    if cur >= str_len(acc)
+        _p = tui_input_echo(row, acc, cur, raw)
+        return tui_read_line_at(sid, acc, cur, row, raw, model, offset, images, allow_image, vision_ok)
+    end = tui_char_next(acc, cur)
+    if str_char(acc, cur) == 31
+        _d = tui_drop_images(images, 1)
+    nacc = tui_cut(acc, cur, end)
+    _p = tui_input_echo(row, &nacc, cur, raw)
+    tui_read_line_at(sid, &nacc, cur, row, raw, model, offset, images, allow_image, vision_ok)
+
+# Bucle del compositor: `cur` es el byte donde está el cursor dentro de `acc`.
+fn tui_read_line_at(sid: &String, acc: &String, cur: Int, row: Int, raw: Int, model: &String, offset: Int, images: &mut List[String], allow_image: Int, vision_ok: Int) -> String ! io, alloc
     buf = bytes_new(1)
     current_row = row
     n = 0
@@ -919,13 +1195,13 @@ fn tui_read_line_go(sid: &String, acc: &String, row: Int, raw: Int, model: &Stri
                     current_row = tui_draw_home(model)
                 else
                     current_row = tui_draw_at(&sid, &"", model, &"", offset, &"")
-                _echo = tui_input_echo(current_row, acc, raw)
+                _echo = tui_input_echo(current_row, acc, cur, raw)
             elsif width != old_width
                 if tui_log_is_empty(&sid) != 0
                     current_row = tui_draw_home(model)
                 else
                     current_row = tui_draw_at(&sid, &"", model, &"", offset, &"")
-                _echo = tui_input_echo(current_row, acc, raw)
+                _echo = tui_input_echo(current_row, acc, cur, raw)
             old_width = width
             n = Fd.new(0).read_timeout(bytes_ptr(buf), 1, 500)
     if n <= 0
@@ -945,48 +1221,93 @@ fn tui_read_line_go(sid: &String, acc: &String, row: Int, raw: Int, model: &Stri
             if str_len(acc) <= 0
                 tui_eof_marker()
             else
-                tui_read_line_go(&sid, acc, current_row, raw, model, offset, images, allow_image, vision_ok)
+                tui_read_line_at(&sid, acc, cur, current_row, raw, model, offset, images, allow_image, vision_ok)
+        elsif c == 1
+            # Ctrl-A: inicio de la línea, como en readline.
+            _p = tui_input_echo(current_row, acc, 0, raw)
+            tui_read_line_at(&sid, acc, 0, current_row, raw, model, offset, images, allow_image, vision_ok)
+        elsif c == 5
+            # Ctrl-E: final de la línea.
+            _p = tui_input_echo(current_row, acc, str_len(acc), raw)
+            tui_read_line_at(&sid, acc, str_len(acc), current_row, raw, model, offset, images, allow_image, vision_ok)
+        elsif c == 9
+            # Tab: completa el comando que se está escribiendo.
+            edit = tui_complete(acc, cur)
+            if str_eq(&edit.text, acc) != 0
+                tui_read_line_at(&sid, acc, cur, current_row, raw, model, offset, images, allow_image, vision_ok)
+            else
+                _p = tui_input_echo(current_row, &edit.text, edit.cursor, raw)
+                tui_read_line_at(&sid, &edit.text, edit.cursor, current_row, raw, model, offset, images, allow_image, vision_ok)
         elsif c == 8
-            nacc = tui_delete_input(acc, images)
-            _p = tui_input_echo(current_row, &nacc, raw)
-            tui_read_line_go(&sid, &nacc, current_row, raw, model, offset, images, allow_image, vision_ok)
-        elsif c == 21
-            _clean = clipboard_cleanup(images)
-            _p = tui_input_echo(current_row, &"", raw)
-            tui_read_line_go(&sid, &"", current_row, raw, model, offset, images, allow_image, vision_ok)
-        elsif c == 23
-            end = tui_drop_word_go(acc, str_len(acc), 1)
-            removed = tui_image_count(&str_slice(acc, end, str_len(acc)))
-            while removed > 0
-                if images.len() > 0
-                    path = images.pop()
-                    _r = clipboard_remove(&path)
-                removed = removed - 1
-            nacc = str_slice(acc, 0, end)
-            _p = tui_input_echo(current_row, &nacc, raw)
-            tui_read_line_go(&sid, &nacc, current_row, raw, model, offset, images, allow_image, vision_ok)
+            tui_back_at(&sid, acc, cur, current_row, raw, model, offset, images, allow_image, vision_ok)
         elsif c == 127
-            nacc = tui_delete_input(acc, images)
-            _p = tui_input_echo(current_row, &nacc, raw)
-            tui_read_line_go(&sid, &nacc, current_row, raw, model, offset, images, allow_image, vision_ok)
+            tui_back_at(&sid, acc, cur, current_row, raw, model, offset, images, allow_image, vision_ok)
+        elsif c == 11
+            # Ctrl-K: borra desde el cursor hasta el final.
+            removed = tui_image_count_range(acc, cur, str_len(acc))
+            _d = tui_drop_images(images, removed)
+            nacc = str_slice(acc, 0, cur)
+            _p = tui_input_echo(current_row, &nacc, cur, raw)
+            tui_read_line_at(&sid, &nacc, cur, current_row, raw, model, offset, images, allow_image, vision_ok)
+        elsif c == 21
+            # Ctrl-U: borra desde el inicio hasta el cursor.
+            removed = tui_image_count_range(acc, 0, cur)
+            _d = tui_drop_images(images, removed)
+            nacc = str_slice(acc, cur, str_len(acc))
+            _p = tui_input_echo(current_row, &nacc, 0, raw)
+            tui_read_line_at(&sid, &nacc, 0, current_row, raw, model, offset, images, allow_image, vision_ok)
+        elsif c == 23
+            # Ctrl-W: borra la palabra anterior al cursor.
+            start = tui_drop_word_go(acc, cur, 1)
+            if start > cur
+                start = cur
+            removed = tui_image_count_range(acc, start, cur)
+            _d = tui_drop_images(images, removed)
+            nacc = tui_cut(acc, start, cur)
+            _p = tui_input_echo(current_row, &nacc, start, raw)
+            tui_read_line_at(&sid, &nacc, start, current_row, raw, model, offset, images, allow_image, vision_ok)
         elsif c == 22
             if allow_image != 0
                 capture = clipboard_capture()
                 if str_len(capture.path) > 0
                     _a = images.push(capture.path.dup())
-                    nacc = acc + char_to_str(31)
+                    nacc = tui_insert(acc, cur, &char_to_str(31))
                     if vision_ok == 0
                         current_row = tui_draw_session2(&sid, &"Imagen añadida; configura visión o vision_model para que el modelo pueda verla", model)
-                    _p = tui_input_echo(current_row, &nacc, raw)
-                    return tui_read_line_go(&sid, &nacc, current_row, raw, model, offset, images, allow_image, vision_ok)
+                    _p = tui_input_echo(current_row, &nacc, cur + 1, raw)
+                    return tui_read_line_at(&sid, &nacc, cur + 1, current_row, raw, model, offset, images, allow_image, vision_ok)
                 current_row = tui_draw_session2(&sid, &capture.error, model)
-                _p = tui_input_echo(current_row, acc, raw)
-            tui_read_line_go(&sid, acc, current_row, raw, model, offset, images, allow_image, vision_ok)
+                _p = tui_input_echo(current_row, acc, cur, raw)
+            tui_read_line_at(&sid, acc, cur, current_row, raw, model, offset, images, allow_image, vision_ok)
         elsif c == 27
             key = tui_escape_key()
+            # Clic sobre una opción mientras se escribe: el diálogo recibe la elección.
+            if tui_starts(&key, &"mouse:") != 0
+                picked = tui_question_pick(&sid, tui_mouse_y(&key), offset)
+                if picked > 0
+                    return tui_pick_marker(picked)
             next = offset
             count = tui_log_count(&sid)
-            if str_eq(key, "hist_up") != 0
+            if str_eq(key, "left") != 0
+                target = 0
+                if cur > 0
+                    target = tui_drop_go(acc, cur - 1)
+                _p = tui_input_echo(current_row, acc, target, raw)
+                return tui_read_line_at(&sid, acc, target, current_row, raw, model, offset, images, allow_image, vision_ok)
+            elsif str_eq(key, "right") != 0
+                target = tui_char_next(acc, cur)
+                _p = tui_input_echo(current_row, acc, target, raw)
+                return tui_read_line_at(&sid, acc, target, current_row, raw, model, offset, images, allow_image, vision_ok)
+            elsif str_eq(key, "home") != 0
+                _p = tui_input_echo(current_row, acc, 0, raw)
+                return tui_read_line_at(&sid, acc, 0, current_row, raw, model, offset, images, allow_image, vision_ok)
+            elsif str_eq(key, "end") != 0
+                target = str_len(acc)
+                _p = tui_input_echo(current_row, acc, target, raw)
+                return tui_read_line_at(&sid, acc, target, current_row, raw, model, offset, images, allow_image, vision_ok)
+            elsif str_eq(key, "del") != 0
+                return tui_del_at(&sid, acc, cur, current_row, raw, model, offset, images, allow_image, vision_ok)
+            elsif str_eq(key, "hist_up") != 0
                 # Con imágenes adjuntas no se navega: el historial no conserva los adjuntos.
                 if images.len() == 0
                     h = tui_input_history(&sid)
@@ -995,8 +1316,8 @@ fn tui_read_line_go(sid: &String, acc: &String, row: Int, raw: Int, model: &Stri
                         nacc = h.get(h.len() - 1)
                         if at > 0
                             nacc = h.get(at - 1)
-                        _p = tui_input_echo(current_row, &nacc, raw)
-                        return tui_read_line_go(&sid, &nacc, current_row, raw, model, offset, images, allow_image, vision_ok)
+                        _p = tui_input_echo(current_row, &nacc, str_len(&nacc), raw)
+                        return tui_read_line_at(&sid, &nacc, str_len(&nacc), current_row, raw, model, offset, images, allow_image, vision_ok)
             elsif str_eq(key, "hist_down") != 0
                 if images.len() == 0
                     h = tui_input_history(&sid)
@@ -1006,8 +1327,8 @@ fn tui_read_line_go(sid: &String, acc: &String, row: Int, raw: Int, model: &Stri
                         if at >= 0
                             if at + 1 < h.len()
                                 nacc = h.get(at + 1)
-                        _p = tui_input_echo(current_row, &nacc, raw)
-                        return tui_read_line_go(&sid, &nacc, current_row, raw, model, offset, images, allow_image, vision_ok)
+                        _p = tui_input_echo(current_row, &nacc, str_len(&nacc), raw)
+                        return tui_read_line_at(&sid, &nacc, str_len(&nacc), current_row, raw, model, offset, images, allow_image, vision_ok)
             if str_eq(key, "up") != 0
                 next = offset + 5
                 if next >= count
@@ -1020,15 +1341,19 @@ fn tui_read_line_go(sid: &String, acc: &String, row: Int, raw: Int, model: &Stri
                     next = 0
             if next != offset
                 new_row = tui_draw_at(&sid, &"", model, &"", next, &"")
-                _p = tui_input_echo(new_row, acc, raw)
-                return tui_read_line_go(&sid, acc, new_row, raw, model, next, images, allow_image, vision_ok)
-            tui_read_line_go(&sid, acc, current_row, raw, model, offset, images, allow_image, vision_ok)
+                _p = tui_input_echo(new_row, acc, cur, raw)
+                return tui_read_line_at(&sid, acc, cur, new_row, raw, model, next, images, allow_image, vision_ok)
+            tui_read_line_at(&sid, acc, cur, current_row, raw, model, offset, images, allow_image, vision_ok)
         elsif c < 32
-            tui_read_line_go(&sid, acc, current_row, raw, model, offset, images, allow_image, vision_ok)
+            tui_read_line_at(&sid, acc, cur, current_row, raw, model, offset, images, allow_image, vision_ok)
         else
-            nacc = acc + char_to_str(c)
-            _p = tui_input_echo(current_row, &nacc, raw)
-            tui_read_line_go(&sid, &nacc, current_row, raw, model, offset, images, allow_image, vision_ok)
+            nacc = tui_insert(acc, cur, &char_to_str(c))
+            _p = tui_input_echo(current_row, &nacc, cur + 1, raw)
+            tui_read_line_at(&sid, &nacc, cur + 1, current_row, raw, model, offset, images, allow_image, vision_ok)
+
+# Punto de entrada del compositor: el cursor empieza al final de lo ya tecleado.
+fn tui_read_line_go(sid: &String, acc: &String, row: Int, raw: Int, model: &String, offset: Int, images: &mut List[String], allow_image: Int, vision_ok: Int) -> String ! io, alloc
+    tui_read_line_at(sid, acc, str_len(acc), row, raw, model, offset, images, allow_image, vision_ok)
 
 # Una respuesta tecleada durante la espera puede incluir ya Intro.
 # Ruta de imagen escrita o pegada en la línea (con o sin comillas), o "" si no lo es.
@@ -1072,17 +1397,6 @@ fn tui_enter_line(sid: &String, acc: &String, row: Int, raw: Int, model: &String
                 return char_to_str(31)
     acc.dup()
 
-# Un marcador interno representa una imagen completa; el retroceso elimina el adjunto.
-fn tui_delete_input(acc: &String, images: &mut List[String]) -> String ! io, alloc
-    n = str_len(acc)
-    if n > 0
-        if str_char(acc, n - 1) == 31
-            if images.len() > 0
-                path = images.pop()
-                _r = clipboard_remove(&path)
-            return str_slice(acc, 0, n - 1)
-    tui_drop_last(acc)
-
 fn tui_read_prefilled(sid: &String, pending: &String, row: Int, raw: Int, model: &String) -> String ! io, alloc
     end = sk_index_of(pending, &char_to_str(10))
     cr = sk_index_of(pending, &char_to_str(13))
@@ -1093,7 +1407,7 @@ fn tui_read_prefilled(sid: &String, pending: &String, row: Int, raw: Int, model:
             end = cr
     if end >= 0
         return str_slice(pending, 0, end)
-    _e = tui_input_echo(row, pending, raw)
+    _e = tui_input_echo(row, pending, str_len(pending), raw)
     none = List.new[String]()
     tui_read_line_go(&sid, pending, row, raw, model, 0, &mut none, 0, 1)
 
@@ -1112,7 +1426,7 @@ fn tui_read_typeahead(sid: &String, pending: &String, row: Int, raw: Int, model:
             end = cr
     if end >= 0
         return str_slice(pending, 0, end)
-    _e = tui_input_echo(row, pending, raw)
+    _e = tui_input_echo(row, pending, str_len(pending), raw)
     tui_read_line_go(&sid, pending, row, raw, model, 0, images, 1, vision_ok)
 
 fn tui_is_eof(line: &String) -> Int ! alloc
@@ -1185,7 +1499,120 @@ fn tui_ask_permission(sid: &String, title: &String, model: &String, raw: Int, pe
         return "always"
     "reject"
 
-# Muestra la pregunta y sus opciones; una tecla numérica elige al instante, texto libre usa Intro.
+# Entero decimal que empieza en `start` (0 si no hay dígitos).
+fn tui_atoi_from(s: &String, start: Int) -> Int ! alloc
+    i = start
+    value = 0
+    n = str_len(s)
+    while i < n
+        c = str_char(s, i)
+        if c < 48
+            break
+        if c > 57
+            break
+        value = value * 10 + c - 48
+        i = i + 1
+    value
+
+# Fila de la terminal de un evento «mouse:x:y».
+fn tui_mouse_y(event: &String) -> Int ! alloc
+    i = 6
+    n = str_len(event)
+    while i < n
+        if str_char(event, i) == 58
+            return tui_atoi_from(event, i + 1)
+        i = i + 1
+    0
+
+# Número de opción de una línea «?   3. texto» (0 si no lo es).
+fn tui_option_no(line: &String) -> Int ! alloc
+    if tui_starts(&line, &"?   ") == 0
+        return 0
+    tui_atoi_from(&tui_body(line), 0)
+
+# Opción (1-based) que ocupa la fila `y` de la pantalla en la pregunta abierta, o 0.
+# Repite el cálculo de filas de `tui_frame` (con su desplazamiento) para no guardar estado.
+fn tui_question_pick(sid: &String, y: Int, offset: Int) -> Int ! io, alloc
+    if y < 2
+        return 0
+    s = tui_history_end(&ev_tui_log_read(sid), offset)
+    size = tui_terminal_size()
+    height = size.height
+    width = size.width
+    if height < 12
+        height = 12
+    if width < 20
+        width = 20
+    limit = height - 5
+    if limit < 3
+        limit = 3
+    total = tui_screen_rows(&s, width).len()
+    first = total - limit
+    if first < 0
+        first = 0
+    target = y - 2 + first
+    if target >= total
+        return 0
+    i = 0
+    physical = 0
+    n = str_len(&s)
+    while i < n
+        end = tui_eol(&s, i, n)
+        line = str_slice(&s, i, end)
+        rows = tui_line_rows(&line, width)
+        if target >= physical
+            if target < physical + rows
+                return tui_option_no(&line)
+        physical = physical + rows
+        i = end + 1
+    0
+
+# Marca de elección por clic (30 + número) que devuelven los lectores de teclas.
+fn tui_pick_marker(n: Int) -> String ! alloc
+    char_to_str(30) + int_to_str(n)
+
+fn tui_pick_of(s: &String) -> Int ! alloc
+    if str_len(s) < 2
+        return 0
+    if str_char(s, 0) != 30
+        return 0
+    tui_atoi_from(s, 1)
+
+# Texto de la opción `choice` ("" si no existe).
+fn tui_option_text(options: &JsonDoc, node: Int, choice: Int) -> String ! alloc
+    child = json_first(options, node)
+    i = 1
+    while child >= 0
+        if i == choice
+            return json_str(options, child).dup()
+        i = i + 1
+        child = json_next(options, child)
+    ""
+
+# Primera tecla del diálogo: un carácter normal o la marca de un clic sobre una opción.
+fn tui_question_key(sid: &String, raw: Int) -> String ! io, alloc
+    buf = bytes_new(1)
+    n = 0
+    if raw == 0
+        n = Fd.new(0).read(bytes_ptr(buf), 1)
+    else
+        n = Fd.new(0).read_timeout(bytes_ptr(buf), 1, 500)
+        while n < 0
+            n = Fd.new(0).read_timeout(bytes_ptr(buf), 1, 500)
+    if n <= 0
+        return ""
+    c = bytes_get_u8(buf, 0)
+    if c != 27
+        return char_to_str(c)
+    key = tui_escape_key()
+    if tui_starts(&key, &"mouse:") != 0
+        picked = tui_question_pick(&sid, tui_mouse_y(&key), 0)
+        if picked > 0
+            return tui_pick_marker(picked)
+    ""
+
+# Muestra la pregunta y sus opciones; una tecla numérica o un clic eligen al instante,
+# texto libre usa Intro.
 fn tui_ask_question(sid: &String, question: &String, options: &JsonDoc, node: Int, model: &String, raw: Int, pending: &String) -> String ! io, alloc
     _q = ev_tui_log_add(&sid, &("? " + question))
     child = json_first(options, node)
@@ -1194,8 +1621,9 @@ fn tui_ask_question(sid: &String, question: &String, options: &JsonDoc, node: In
         _o = ev_tui_log_add(&sid, &("?   " + int_to_str(i) + ". " + json_str(options, child)))
         i = i + 1
         child = json_next(options, child)
-    _h = ev_tui_log_add(&sid, &"· Pulsa el número de una opción o escribe una respuesta y pulsa Intro")
+    _h = ev_tui_log_add(&sid, &"· Pulsa el número de una opción, haz clic en ella, o escribe una respuesta y pulsa Intro")
     row = tui_draw_session(&sid, model)
+    _m = tui_mouse_on()
     first = ""
     answer = ""
     read_done = 0
@@ -1206,42 +1634,45 @@ fn tui_ask_question(sid: &String, question: &String, options: &JsonDoc, node: In
             answer = tui_read_prefilled(&sid, pending, row, raw, model)
             read_done = 1
         else
-            first = tui_read_first_key(raw)
-    if sk_is_int(&first) != 0
-        choice = sk_parse_int(&first)
-        child = json_first(options, node)
-        i = 1
-        while child >= 0
-            if i == choice
-                answer = json_str(options, child).dup()
-                _a = ev_tui_log_add(&sid, &("U " + answer))
-                return answer
-            i = i + 1
-            child = json_next(options, child)
+            first = tui_question_key(&sid, raw)
+    choice = tui_pick_of(&first)
+    if choice <= 0
+        if sk_is_int(&first) != 0
+            choice = sk_parse_int(&first)
+    if choice > 0
+        picked = tui_option_text(options, node, choice)
+        if str_len(&picked) > 0
+            _a = ev_tui_log_add(&sid, &("U " + picked))
+            _mo = tui_mouse_off()
+            return picked
+    if tui_pick_of(&first) > 0
+        first = ""
     if read_done == 0
         if str_len(pending) > 0
             answer = tui_read_prefilled(&sid, pending, row, raw, model)
         elsif str_len(first) > 0
-            _e = tui_input_echo(row, &first, raw)
+            _e = tui_input_echo(row, &first, str_len(&first), raw)
             none = List.new[String]()
             answer = tui_read_line_go(&sid, &first, row, raw, model, 0, &mut none, 0, 1)
         else
             answer = tui_read_prefilled(&sid, pending, row, raw, model)
     if tui_is_eof(&answer) != 0
+        _mo = tui_mouse_off()
         return char_to_str(4)
     if tui_is_ctrlc(&answer) != 0
+        _mo = tui_mouse_off()
         return char_to_str(4)
-    clean = sk_trim(&answer)
-    if sk_is_int(&clean) != 0
-        choice = sk_parse_int(&clean)
-        child = json_first(options, node)
-        i = 1
-        while child >= 0
-            if i == choice
-                answer = json_str(options, child).dup()
-            i = i + 1
-            child = json_next(options, child)
+    choice = tui_pick_of(&answer)
+    if choice <= 0
+        clean = sk_trim(&answer)
+        if sk_is_int(&clean) != 0
+            choice = sk_parse_int(&clean)
+    if choice > 0
+        picked = tui_option_text(options, node, choice)
+        if str_len(&picked) > 0
+            answer = picked
     _a = ev_tui_log_add(&sid, &("U " + answer))
+    _mo = tui_mouse_off()
     answer
 
 # Un turno: lanza `supercoder run` como proceso hijo y vuelca sus eventos en el registro.
@@ -1275,6 +1706,8 @@ fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, imag
     last_draw_ms = t0 - 100
     seen = 0 - 1
     stream_text = ""
+    # Paso en curso: la herramienta que se está ejecutando o el último estado del hijo.
+    step = ""
     cancel = 0
     pending = ""
     go = 1
@@ -1293,7 +1726,7 @@ fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, imag
             before = pending.dup()
             pending = tui_typeahead_add(&pending, &key)
             if str_len(&before) != str_len(&pending)
-                tui_draw_stream(&sid, &tui_wait_text(now_ms() - t0), &model, &ev_think_style(&stream_text), &pending)
+                tui_draw_stream(&sid, &tui_wait_text_step(now_ms() - t0, &step), &model, &ev_think_style(&stream_text), &pending)
             0
         # Espera corta: si el hijo calla, repintamos el estado para que se vea que sigue en marcha.
         raw = child_read_line_idle(h, 700)
@@ -1304,7 +1737,7 @@ fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, imag
             else
                 seen = secs
                 last_draw_ms = now_ms()
-                tui_draw_stream(&sid, &tui_wait_text(now_ms() - t0), &model, &stream_text, &pending)
+                tui_draw_stream(&sid, &tui_wait_text_step(now_ms() - t0, &step), &model, &stream_text, &pending)
         elsif str_eq(raw, char_to_str(4)) != 0
             go = 0
         else
@@ -1317,6 +1750,7 @@ fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, imag
                 if str_eq(t, "text") != 0
                     _t = ev_tui_log_add(&sid, &ev_think_style(&json_get_str(&d, json_get(&d, r, &"part"), &"text")))
                     stream_text = ""
+                    step = ""
                 elsif str_eq(t, "text_delta") != 0
                     piece = json_get_str(&d, json_get(&d, r, &"part"), &"text")
                     stream_text = tui_stream_append(&stream_text, &piece)
@@ -1326,13 +1760,18 @@ fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, imag
                     else
                         last_draw_ms = now
                 elsif str_eq(t, "status") != 0
-                    _st = ev_tui_log_add(&sid, &("· " + json_get_str(&d, json_get(&d, r, &"part"), &"text")))
+                    sy = json_get_str(&d, json_get(&d, r, &"part"), &"text")
+                    _st = ev_tui_log_add(&sid, &("· " + sy))
+                    step = sy.dup()
                 elsif str_eq(t, "error") != 0
                     em = json_path(&d, r, &"error.data.message")
                     if em >= 0
                         _e = ev_tui_log_add(&sid, &("error: " + json_str(&d, em)))
                 elsif str_eq(t, "tool_use") != 0
                     _u = tui_log_tool(&sid, &d, r)
+                    tp = json_get(&d, r, &"part")
+                    if str_eq(json_get_str(&d, json_get(&d, tp, &"state"), &"status"), "running") != 0
+                        step = json_get_str(&d, tp, &"tool")
                 elsif str_eq(t, "subagent") != 0
                     inner = json_path(&d, r, &"part.event")
                     if inner >= 0
@@ -1352,7 +1791,7 @@ fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, imag
                 if str_eq(t, "permission_request") == 0
                     if draw != 0
                         last_draw_ms = now_ms()
-                        _dr = tui_draw_stream(&sid, &tui_wait_text(now_ms() - t0), &model, &ev_think_style(&stream_text), &pending)
+                        _dr = tui_draw_stream(&sid, &tui_wait_text_step(now_ms() - t0, &step), &model, &ev_think_style(&stream_text), &pending)
                 0
             else
                 0
@@ -1430,6 +1869,10 @@ fn tui_loop_go(sid: &String, turn: Int, model: String, rw: Int, armed: Int, visi
             _log = ev_tui_log_remove(&sid)
             _leave = tui_leave(rw)
             running = 0
+        elsif str_eq(command_line, "/help") != 0
+            _h = ev_tui_log_add(&sid, &tui_help_text())
+            _d = tui_draw_session(&sid, &current_model)
+            current_armed = 0
         elsif str_eq(command_line, "/models") != 0
             _m = ev_tui_log_add(&sid, &tui_models_text(&current_model))
             _d = tui_draw_session(&sid, &current_model)
