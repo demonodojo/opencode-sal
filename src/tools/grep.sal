@@ -175,6 +175,8 @@ fn tool_grep(c: &Ctx, d: &JsonDoc, a: Int) -> ToolResult ! io, alloc
     x = vec_push(st, 0)
     cwd = cwd_path()
     if fsx_is_dir(&root) == 0
+        if secret_file_name(&path_basename(&root)) != 0
+            return tr_err(&("Refusing to search " + path_rel(&cwd_path(), &root) + ": it looks like it holds secrets (.env, keys or certificates)."))
         text = fsx_read_text_max(&root, 2097152)
         if looks_binary(&text) == 0
             x = grep_file(&mut out, st, &pattern, icase, use_lit, &path_rel(&cwd, &root), &text, ctx)
@@ -187,6 +189,10 @@ fn tool_grep(c: &Ctx, d: &JsonDoc, a: Int) -> ToolResult ! io, alloc
             take = 1
             if str_len(include) > 0
                 take = glob_match_name(&include, rel)
+            if take != 0
+                full = root + "/" + rel
+                if secret_file_name(&path_basename(&full)) != 0
+                    take = 0
             if take != 0
                 full = root + "/" + rel
                 if fsx_size(&full) <= 2097152

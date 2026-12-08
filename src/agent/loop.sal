@@ -4,6 +4,7 @@ import "io/time.sal"
 import "salkit/json.sal"
 import "salkit/strbuf.sal"
 import "src/agent/compact.sal"
+import "src/config.sal"
 import "src/agent/ctx.sal"
 import "src/agent/messages.sal"
 import "src/agent/vision.sal"
@@ -16,6 +17,13 @@ import "src/tools/common.sal"
 
 fn loop_tool_output_cap() -> Int
     30000
+
+# Caracteres de historial y presupuesto del modelo, para el estado que pinta la TUI.
+fn loop_ctx_used(c: &Ctx) -> Int ! alloc
+    compact_chars(ctx_msgs(c))
+
+fn loop_ctx_limit(c: &Ctx) -> Int ! alloc
+    cfg_context_chars(ctx_cfg(c), &ctx_model(c))
 
 # Petición al modelo con reintentos: 429 (ocupado) espera 5 s; 400 devuelve el error al modelo.
 fn chat_once(c: &mut Ctx) -> PrResp ! io, alloc
@@ -61,6 +69,25 @@ fn run_call(c: &mut Ctx, call: &Call) -> Int ! io, alloc
     y = ctx_msgs_mut(c).push(msg_tool(&id, &out))
     0
 
+# Una llamada idéntica repetida no se ejecuta: se devuelve un error que obliga a cambiar de enfoque.
+fn loop_doom(c: &mut Ctx, call: &Call, same: Int) -> Int ! io, alloc
+    id = call_id(call)
+    name = call_name(call)
+    args = call_args(call)
+    input = tool_input_json(&args)
+    msg = "Blocked: this is the same " + name + " call with the same arguments for the " + int_to_str(same) + "th time in a row, so it was not executed. You are stuck in a loop. Read the previous result again and change approach: use different arguments, another tool, or the question tool to ask the user."
+    x = ev_tool(c, &id, &name, &"error", &input, &msg, &msg)
+    x = osc_working(c, &"Blocked a repeated call")
+    y = ctx_msgs_mut(c).push(msg_tool(&id, &msg))
+    0
+
+# Firma de una vuelta para detectar bucles: solo cuando hay una única llamada idéntica.
+fn loop_round_sig(calls: &List[Call]) -> String ! alloc
+    if calls.len() != 1
+        return ""
+    c = calls.get(0)
+    call_name(c) + char_to_str(10) + call_args(c)
+
 # Argumentos válidos para el historial: si el modelo envió JSON roto se guarda "{}".
 fn call_sanitized(call: &Call) -> Call ! alloc
     args = call_args(call)
@@ -75,6 +102,8 @@ fn agent_loop(c: &mut Ctx) -> Int ! io, alloc
     status = 0
     done = 0
     final = ""
+    last_sig = ""
+    same = 0
     while done == 0
         if ctx_turns(c) >= ctx_max_turns(c)
             x = ev_error(c, &("Reached the maximum number of turns (" + int_to_str(ctx_max_turns(c)) + "). Send another message to continue."))
@@ -90,7 +119,7 @@ fn agent_loop(c: &mut Ctx) -> Int ! io, alloc
             if pr_ok(&r) == 0
                 x = ev_error(c, &pr_error(&r))
                 x = osc_error(c, &pr_error(&r))
-                x = ev_step_finish(c, &"error", 0, 0)
+                x = ev_step_finish(c, &"error", 0, 0, loop_ctx_used(c), loop_ctx_limit(c))
                 status = 1
                 done = 1
             else
@@ -105,7 +134,7 @@ fn agent_loop(c: &mut Ctx) -> Int ! io, alloc
                         stored = "(no response)"
                         x = ev_text(c, &stored)
                     x = ctx_msgs_mut(c).push(msg_assistant(&stored, &List.new[Call]()))
-                    x = ev_step_finish(c, &"stop", pr_in(&r), pr_out(&r))
+                    x = ev_step_finish(c, &"stop", pr_in(&r), pr_out(&r), loop_ctx_used(c), loop_ctx_limit(c))
                     final = stored
                     done = 1
                 else
@@ -115,12 +144,25 @@ fn agent_loop(c: &mut Ctx) -> Int ! io, alloc
                         x = clean.push(call_sanitized(calls.get(k)))
                         k = k + 1
                     x = ctx_msgs_mut(c).push(msg_assistant(&text, &clean))
+                    sig = loop_round_sig(&clean)
+                    if str_len(&sig) > 0
+                        if str_eq(&sig, &last_sig) != 0
+                            same = same + 1
+                        else
+                            same = 1
+                        last_sig = sig
+                    else
+                        same = 0
+                        last_sig = ""
                     k = 0
                     while k < clean.len()
-                        x = run_call(c, clean.get(k))
+                        if same >= 3
+                            x = loop_doom(c, clean.get(k), same)
+                        else
+                            x = run_call(c, clean.get(k))
                         k = k + 1
                     x = vision_flush_pending(c)
-                    x = ev_step_finish(c, &"tool-calls", pr_in(&r), pr_out(&r))
+                    x = ev_step_finish(c, &"tool-calls", pr_in(&r), pr_out(&r), loop_ctx_used(c), loop_ctx_limit(c))
         x = session_save(&ctx_session(c), ctx_msgs(c))
     if status == 0
         x = osc_done(c, &final)

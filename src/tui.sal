@@ -10,8 +10,10 @@ import "src/agent/vision.sal"
 import "src/config.sal"
 import "src/clipboard.sal"
 import "src/events.sal"
+import "src/init.sal"
 import "src/memory.sal"
 import "src/osc.sal"
+import "src/session.sal"
 import "src/skills.sal"
 import "src/util.sal"
 
@@ -129,6 +131,12 @@ fn tui_commands() -> List[String] ! alloc
     _e = out.push("/quit".dup())
     _f = out.push("/skills".dup())
     _g = out.push("/memory".dup())
+    _h = out.push("/compact".dup())
+    _i = out.push("/init".dup())
+    _j = out.push("/new".dup())
+    _k = out.push("/sessions".dup())
+    _l = out.push("/undo".dup())
+    _m = out.push("/redo".dup())
     out
 
 # Comando (o prefijo común de los candidatos) para `token`, o "" si no hay ninguno.
@@ -425,6 +433,73 @@ fn tui_logo(indent: Int) -> Int ! io, alloc
     _a = tui_logo_row(&"█▀▀▀ █░░█ █▀▀█ █▀▀█ █▀▀▄ ", &"█▀▀▀ █▀▀█ █▀▀█ █▀▀█ █▀▀▄", indent)
     _b = tui_logo_row(&"▀▀▀█ █░░█ █░░█ █▀▀▀ █░░░ ", &"█░░░ █░░█ █░░█ █▀▀▀ █░░░", indent)
     tui_logo_row(&"▀▀▀▀ ▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀▀▀▀ ", &"▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀", indent)
+
+# Estado de uso de la sesión, junto al registro de la TUI: "entrada salida usados límite".
+fn tui_usage_path(sid: &String) -> String ! alloc
+    ev_tui_log_path(&sid) + ".usage"
+
+# División entera por restas (Sal no trae división en este proyecto).
+fn tui_div(a: Int, b: Int) -> Int
+    n = 0
+    x = a
+    while x >= b
+        x = x - b
+        n = n + 1
+    n
+
+# Número corto para el estado: 845, 1.2k, 12k.
+fn tui_nfmt(n: Int) -> String ! alloc
+    if n < 1000
+        return int_to_str(n)
+    if n < 10000
+        ent = tui_div(n, 1000)
+        dec = tui_div(n - ent * 1000, 100)
+        return int_to_str(ent) + "." + int_to_str(dec) + "k"
+    int_to_str(tui_div(n + 500, 1000)) + "k"
+
+fn tui_usage_add(sid: &String, inp: Int, outp: Int, used: Int, limit: Int) -> Int ! io, alloc
+    p = tui_usage_path(&sid)
+    ti = 0
+    tout = 0
+    us = 0
+    li = 0
+    raw = sk_trim(&fsx_read_text(&p))
+    if str_len(&raw) > 0
+        f = sk_split_char(&raw, 32)
+        if sk_sl_len(&f) >= 4
+            ti = sk_parse_int(sk_sl_get(&f, 0))
+            tout = sk_parse_int(sk_sl_get(&f, 1))
+            us = sk_parse_int(sk_sl_get(&f, 2))
+            li = sk_parse_int(sk_sl_get(&f, 3))
+    ti = ti + inp
+    tout = tout + outp
+    if used > 0
+        us = used
+    if limit > 0
+        li = limit
+    fsx_write(&p, &(int_to_str(ti) + " " + int_to_str(tout) + " " + int_to_str(us) + " " + int_to_str(li)))
+
+# Sufijo para la barra: tokens acumulados y porcentaje de contexto usado.
+fn tui_usage_suffix(sid: &String) -> String ! io, alloc
+    raw = sk_trim(&fsx_read_text(&tui_usage_path(&sid)))
+    if str_len(&raw) == 0
+        return ""
+    f = sk_split_char(&raw, 32)
+    if sk_sl_len(&f) < 4
+        return ""
+    ti = sk_parse_int(sk_sl_get(&f, 0))
+    tout = sk_parse_int(sk_sl_get(&f, 1))
+    us = sk_parse_int(sk_sl_get(&f, 2))
+    li = sk_parse_int(sk_sl_get(&f, 3))
+    if ti + tout <= 0
+        return ""
+    out = " · " + tui_nfmt(ti + tout) + " tok"
+    if li > 0
+        pct = tui_div(us * 100, li)
+        if pct > 100
+            pct = 100
+        out = out + " · ctx " + int_to_str(pct) + "%"
+    out
 
 # Barra superior: marca y modelo a la izquierda, desplazamiento del historial a la derecha.
 fn tui_header(model: &String, offset: Int, width: Int) -> String ! alloc
@@ -769,7 +844,7 @@ fn tui_wait_text(ms: Int) -> String ! alloc
 # Ayuda que se añade al historial con /help.
 fn tui_help_text() -> String ! alloc
     sep = char_to_str(10)
-    "· atajos de la línea:" + sep + "·   Intro envía · ←→ mueven el cursor · Inicio/Fin (Ctrl-A/Ctrl-E)" + sep + "·   en las preguntas, un clic elige la opción" + sep + "·   el texto del terminal se puede seleccionar fuera de las preguntas" + sep + "·   Supr borra · Ctrl-W la palabra anterior · Ctrl-U hasta el inicio · Ctrl-K hasta el final" + sep + "·   ↑↓ recorren los mensajes enviados · PgUp/PgDn desplazan el historial" + sep +         "·   Tab completa el comando que escribes (/he → /help)" + sep + "·   Ctrl-V pega una imagen · escribe su ruta y pulsa Intro para adjuntarla" + sep + "· comandos:" + sep + "·   /models lista los modelos · /model ID cambia de modelo · /skills lista los skills · /memory la memoria de usuario · /help esta ayuda · exit sale" + sep + "·   escribe /NOMBRE para invocar un skill de .agents/skills, .claude/skills…"
+    "· atajos de la línea:" + sep + "·   Intro envía · ←→ mueven el cursor · Inicio/Fin (Ctrl-A/Ctrl-E)" + sep + "·   en las preguntas, un clic elige la opción" + sep + "·   el texto del terminal se puede seleccionar fuera de las preguntas" + sep + "·   Supr borra · Ctrl-W la palabra anterior · Ctrl-U hasta el inicio · Ctrl-K hasta el final" + sep + "·   ↑↓ recorren los mensajes enviados · PgUp/PgDn desplazan el historial" + sep +         "·   Tab completa el comando que escribes (/he → /help)" + sep + "·   Ctrl-V pega una imagen · escribe su ruta y pulsa Intro para adjuntarla" + sep + "· comandos:" + sep + "·   /models lista los modelos · /model ID cambia de modelo · /skills lista los skills · /memory la memoria de usuario · /help esta ayuda · exit sale" + sep + "·   /compact resume el historial · /init crea AGENTS.md · /new empieza una sesión · /sessions cambia de sesión · /undo y /redo revierten o restauran un turno" + sep + "·   escribe /NOMBRE para invocar un skill de .agents/skills, .claude/skills…"
 
 fn tui_wait_row(text: &String, width: Int) -> String ! alloc
     tui_split_row(&("  " + text), &(tui_dim() + "Ctrl-C cancela" + tui_reset()), width)
@@ -830,7 +905,8 @@ fn tui_history_end(s: &String, offset: Int) -> String ! alloc
 @arena
 fn tui_draw_at(sid: &String, status: &String, model: &String, preview: &String, offset: Int, draft: &String) -> Int ! io, alloc
     transcript = ev_tui_log_read(&sid) + preview
-    picture = tui_frame(&transcript, status, model, offset, draft)
+    label = model.dup() + tui_usage_suffix(&sid)
+    picture = tui_frame(&transcript, status, &label, offset, draft)
     _w = Fd.new(1).write_str(&picture)
     size = tui_terminal_size()
     height = size.height
@@ -1771,6 +1847,24 @@ fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, imag
                     em = json_path(&d, r, &"error.data.message")
                     if em >= 0
                         _e = ev_tui_log_add(&sid, &("error: " + json_str(&d, em)))
+                elsif str_eq(t, "step_finish") != 0
+                    tp = json_get(&d, r, &"part")
+                    tk = json_get(&d, tp, &"tokens")
+                    ii = 0
+                    oo = 0
+                    ni = json_get(&d, tk, &"input")
+                    if ni >= 0
+                        ii = json_int(&d, ni)
+                    no = json_get(&d, tk, &"output")
+                    if no >= 0
+                        oo = json_int(&d, no)
+                    us = 0
+                    li = 0
+                    cx = json_get(&d, tp, &"context")
+                    if cx >= 0
+                        us = json_get_int(&d, cx, &"used")
+                        li = json_get_int(&d, cx, &"limit")
+                    _u = tui_usage_add(&sid, ii, oo, us, li)
                 elsif str_eq(t, "tool_use") != 0
                     _u = tui_log_tool(&sid, &d, r)
                     tp = json_get(&d, r, &"part")
@@ -1843,6 +1937,62 @@ fn tui_skills_text() -> String ! io, alloc
         i = i + 1
     out
 
+# Compacta a mano la sesión: lanza `supercoder compact` y devuelve su mensaje.
+fn tui_compact_text(sid: &String) -> String ! io, alloc
+    args = sk_sl_new()
+    _a = sk_sl_push(&mut args, "compact")
+    _b = sk_sl_push(&mut args, "--session")
+    _c = sk_sl_push(&mut args, sid.dup())
+    h = child_start(&tui_binary(), &args)
+    if h < 0
+        return "· no se pudo compactar el historial"
+    out = ""
+    go = 1
+    while go != 0
+        ln = child_read_line(h, 30000)
+        if str_eq(ln, char_to_str(4)) != 0
+            go = 0
+        else
+            out = out + ln + char_to_str(10)
+    _f = child_finish(h)
+    text = sk_trim(&out)
+    if str_len(&text) == 0
+        return "· no se pudo compactar el historial"
+    "· " + text
+
+# Deshace (o rehace) el último turno lanzando `supercoder undo|redo`.
+fn tui_undo_text(sid: &String, redo: Int) -> String ! io, alloc
+    args = sk_sl_new()
+    cmd = "undo"
+    if redo != 0
+        cmd = "redo"
+    _a = sk_sl_push(&mut args, cmd.dup())
+    _b = sk_sl_push(&mut args, "--session")
+    _c = sk_sl_push(&mut args, sid.dup())
+    h = child_start(&tui_binary(), &args)
+    if h < 0
+        return "· no se pudo deshacer"
+    out = ""
+    go = 1
+    while go != 0
+        ln = child_read_line(h, 30000)
+        if str_eq(ln, char_to_str(4)) != 0
+            go = 0
+        else
+            out = out + ln + char_to_str(10)
+    _f = child_finish(h)
+    text = sk_trim(&out)
+    if str_len(&text) == 0
+        return "· no se pudo deshacer"
+    text
+
+fn tui_init_text() -> String ! io, alloc
+    if fsx_is_file(&(cwd_path() + "/AGENTS.md")) != 0
+        return "· AGENTS.md ya existe; no se sobrescribe"
+    if fsx_write(&"AGENTS.md", &init_agents_text()) != 0
+        return "· no se pudo escribir AGENTS.md"
+    "· creado AGENTS.md con los comandos detectados; revísalo y ajústalo"
+
 # Memorias de usuario guardadas entre sesiones.
 fn tui_memory_text() -> String ! io, alloc
     m = memory_load()
@@ -1857,7 +2007,98 @@ fn tui_model_arg(line: &String) -> String ! alloc
     else
         sk_trim(&str_slice(line, 7, str_len(line)))
 
-fn tui_loop_go(sid: &String, turn: Int, model: String, rw: Int, armed: Int, vision_ok: Int, typed: &String) -> Int ! io, alloc
+# Última sesión usada por la TUI.
+fn tui_last_sid_path() -> String ! io, alloc
+    session_home() + "/tui-last"
+
+fn tui_new_sid() -> String ! io, alloc
+    "tui-" + int_to_str(getrandom_u64()) + "-" + int_to_str(now_ms())
+
+# Sesión con la que arranca la TUI: la pedida, la última con historial, o una nueva.
+fn tui_pick_start_sid(start: &String) -> String ! io, alloc
+    if str_len(start) > 0
+        return start.dup()
+    last = sk_trim(&fsx_read_text(&tui_last_sid_path()))
+    if str_len(&last) > 0
+        if session_turns(&last) > 0
+            return last
+    tui_new_sid()
+
+# Historial de una sesión en el formato del registro de la TUI, para reanudarla.
+fn tui_history_text(sid: &String) -> String ! io, alloc
+    nl = char_to_str(10)
+    msgs = session_load(&sid)
+    out = ""
+    i = 0
+    while i < sk_sl_len(&msgs)
+        d = json_parse(sk_sl_get(&msgs, i))
+        if json_ok(&d) != 0
+            r = json_root(&d)
+            role = json_get_str(&d, r, &"role")
+            if str_eq(role, "user") != 0
+                c = json_get(&d, r, &"content")
+                txt = "(mensaje con adjuntos)"
+                if c >= 0
+                    if json_is_string(&d, c) != 0
+                        txt = json_str(&d, c)
+                if str_len(&out) > 0
+                    out = out + nl
+                out = out + "U " + tui_clip_plain(&txt, 600) + nl
+            elsif str_eq(role, "assistant") != 0
+                txt = json_get_str(&d, r, &"content")
+                if str_len(&txt) > 0
+                    out = out + txt + nl
+                tcs = json_get(&d, r, &"tool_calls")
+                if tcs >= 0
+                    k = json_first(&d, tcs)
+                    while k >= 0
+                        fnp = json_get(&d, k, &"function")
+                        nm = json_get_str(&d, fnp, &"name")
+                        if str_len(&nm) > 0
+                            out = out + "· " + nm + " " + tui_clip_plain(&json_get_str(&d, fnp, &"arguments"), 80) + nl
+                        k = json_next(&d, k)
+        i = i + 1
+    out
+
+# Sesiones ordenadas por id y su texto de listado (máx. 15).
+fn tui_sessions_sorted() -> List[String] ! io, alloc
+    ids = session_list()
+    x = sk_sl_sort(&mut ids)
+    ids
+
+fn tui_sessions_text() -> String ! io, alloc
+    ids = tui_sessions_sorted()
+    if sk_sl_len(&ids) == 0
+        return "· no hay sesiones guardadas"
+    out = "· sesiones (usa /sessions N para cambiar):"
+    n = sk_sl_len(&ids)
+    start = 0
+    if n > 15
+        start = n - 15
+    i = start
+    while i < n
+        id = sk_sl_get(&ids, i)
+        prev = session_preview(&id, 60)
+        out = out + char_to_str(10) + "· " + int_to_str(i - start + 1) + ". " + id + "  " + int_to_str(session_turns(&id)) + " turnos"
+        if str_len(&prev) > 0
+            out = out + "  " + prev
+        i = i + 1
+    out
+
+fn tui_sessions_pick(n: Int) -> String ! io, alloc
+    ids = tui_sessions_sorted()
+    total = sk_sl_len(&ids)
+    if total > 15
+        total = 15
+    if n < 1
+        return ""
+    if n > total
+        return ""
+    base = sk_sl_len(&ids) - total
+    sk_sl_get(&ids, base + n - 1).dup()
+
+fn tui_loop_go(sid_in: &String, turn: Int, model: String, rw: Int, armed: Int, vision_ok: Int, typed: &String) -> Int ! io, alloc
+    sid = sid_in.dup()
     current_turn = turn
     current_model = model
     current_armed = armed
@@ -1913,6 +2154,51 @@ fn tui_loop_go(sid: &String, turn: Int, model: String, rw: Int, armed: Int, visi
             _mm = ev_tui_log_add(&sid, &tui_memory_text())
             _d = tui_draw_session(&sid, &current_model)
             current_armed = 0
+        elsif str_eq(command_line, "/compact") != 0
+            _cp = ev_tui_log_add(&sid, &tui_compact_text(&sid))
+            _d = tui_draw_session(&sid, &current_model)
+            current_armed = 0
+        elsif str_eq(command_line, "/init") != 0
+            _in = ev_tui_log_add(&sid, &tui_init_text())
+            _d = tui_draw_session(&sid, &current_model)
+            current_armed = 0
+        elsif str_eq(command_line, "/undo") != 0
+            _un = ev_tui_log_add(&sid, &tui_undo_text(&sid, 0))
+            _d = tui_draw_session(&sid, &current_model)
+            current_armed = 0
+        elsif str_eq(command_line, "/redo") != 0
+            _re = ev_tui_log_add(&sid, &tui_undo_text(&sid, 1))
+            _d = tui_draw_session(&sid, &current_model)
+            current_armed = 0
+        elsif str_eq(command_line, "/new") != 0
+            _old = ev_tui_log_remove(&sid)
+            sid = tui_new_sid()
+            _last = fsx_write(&tui_last_sid_path(), &sid)
+            _z = ev_tui_log_reset(&sid)
+            current_turn = 0
+            current_armed = 0
+            _d = tui_draw_home(&current_model)
+        elsif str_eq(command_line, "/sessions") != 0
+            _ss = ev_tui_log_add(&sid, &tui_sessions_text())
+            _d = tui_draw_session(&sid, &current_model)
+            current_armed = 0
+        elsif tui_starts(&command_line, &"/sessions ") != 0
+            num = sk_parse_int(&sk_trim(&str_slice(&command_line, 10, str_len(&command_line))))
+            picked = tui_sessions_pick(num)
+            if str_len(&picked) == 0
+                _bad = ev_tui_log_add(&sid, &"· número fuera de la lista; usa /sessions para verlas")
+            else
+                _old2 = ev_tui_log_remove(&sid)
+                sid = picked
+                _last2 = fsx_write(&tui_last_sid_path(), &sid)
+                _z2 = ev_tui_log_reset(&sid)
+                hist2 = tui_history_text(&sid)
+                if str_len(&hist2) > 0
+                    _h2 = ev_tui_log_add(&sid, &hist2)
+                current_turn = session_turns(&sid)
+                _ok2 = ev_tui_log_add(&sid, &("· sesión " + sid.dup()))
+            current_armed = 0
+            _d = tui_draw_session(&sid, &current_model)
         elsif tui_starts(&command_line, &"/model ") != 0
             selected = tui_model_arg(&line)
             if str_len(selected) <= 0
@@ -1952,13 +2238,18 @@ fn tui_loop_go(sid: &String, turn: Int, model: String, rw: Int, armed: Int, visi
                 current_armed = 0
 
     0
-fn tui_loop() -> Int ! io, alloc
-    sid = "tui-" + int_to_str(getrandom_u64()) + "-" + int_to_str(now_ms())
+fn tui_loop(start_sid: &String) -> Int ! io, alloc
+    sid = tui_pick_start_sid(&start_sid)
+    _last = fsx_write(&tui_last_sid_path(), &sid)
     _z = ev_tui_log_reset(&sid)
+    hist = tui_history_text(&sid)
+    if str_len(&hist) > 0
+        _hi = ev_tui_log_add(&sid, &hist)
+    turns = session_turns(&sid)
     _e = tui_enter()
     rw = tui_tty_on()
     _o = osc_idle_tty()
     cf = cfg_load()
     model = cfg_model_for(&cf, &"")
     vision = tui_vision_ok(&model)
-    tui_loop_go(&sid, 0, model, rw, 0, vision, &"")
+    tui_loop_go(&sid, turns, model, rw, 0, vision, &"")

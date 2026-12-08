@@ -89,6 +89,41 @@ fn path_dirname(p: &String) -> String ! alloc
         i = i - 1
     "/"
 
+# Último componente de una ruta ("/" se queda como está).
+fn path_basename(p: &String) -> String ! alloc
+    n = str_len(p)
+    i = n - 1
+    while i > 0
+        if str_char(p, i) == 47
+            return str_slice(p, i + 1, n)
+        i = i - 1
+    str_slice(p, 0, n)
+
+# 1 si el nombre del fichero parece contener secretos (.env, claves, certificados).
+# Las plantillas (.env.example, .env.sample, .env.template) no cuentan.
+fn secret_file_name(name: &String) -> Int ! alloc
+    b = sk_lower(&name)
+    if str_eq(b, ".env") != 0
+        return 1
+    if sk_starts_with(&b, &".env.") != 0
+        if sk_ends_with(&b, &".example") != 0
+            return 0
+        if sk_ends_with(&b, &".sample") != 0
+            return 0
+        if sk_ends_with(&b, &".template") != 0
+            return 0
+        return 1
+    names = ".netrc,.git-credentials,.npmrc,.pypirc,.htpasswd,id_rsa,id_dsa,id_ecdsa,id_ed25519,credentials.json"
+    if sk_sl_contains(&sk_split_char(&names, 44), &b) != 0
+        return 1
+    if sk_ends_with(&b, &".pem") != 0
+        return 1
+    if sk_ends_with(&b, &".p12") != 0
+        return 1
+    if sk_ends_with(&b, &".pfx") != 0
+        return 1
+    0
+
 # Ruta relativa a `root` si cuelga de él; si no, la misma ruta.
 fn path_rel(root: &String, p: &String) -> String ! alloc
     rl = str_len(root)

@@ -1,0 +1,158 @@
+# Deshacer por turno: antes de la primera escritura a un fichero, el turno guarda su contenido
+# anterior en `sessions/<id>/undo/<turno>/`; después guarda el nuevo. `supercoder undo` restaura
+# las imágenes previas del último turno completo y `--redo` las posteriores.
+# Un turno = una ejecución de `supercoder run` (la TUI lanza una por mensaje).
+
+import "io/rand.sal"
+import "salkit/fsx.sal"
+import "salkit/json.sal"
+import "salkit/strbuf.sal"
+import "src/agent/ctx.sal"
+import "src/session.sal"
+import "src/util.sal"
+
+fn undo_session_dir(sid: &String) -> String ! io, alloc
+    session_home() + "/sessions/" + sid + "/undo"
+
+# Directorio de un turno nuevo (se crea al escribir la primera imagen).
+fn undo_new_journal(sid: &String) -> String ! io, alloc
+    dir = undo_session_dir(sid) + "/" + int_to_str(now_ms()) + "-" + int_to_str(getrandom_u64())
+    x = fsx_write(&(dir + "/.keep"), &"")
+    dir
+
+fn undo_pad(k: Int) -> String ! alloc
+    s = int_to_str(k)
+    while str_len(&s) < 4
+        s = "0" + s
+    s
+
+# Número de entradas del turno en curso.
+fn undo_count(j: &String) -> Int ! io, alloc
+    names = fsx_list_dir(&j)
+    k = 0
+    i = 0
+    while i < sk_sl_len(&names)
+        nm = sk_sl_get(&names, i)
+        if sk_starts_with(nm, &"e-") != 0
+            if sk_ends_with(nm, &".json") != 0
+                k = k + 1
+        i = i + 1
+    k
+
+# Guarda el contenido anterior de `path` antes de modificarlo (una vez por fichero y turno).
+fn undo_before(c: &Ctx, path: &String) -> Int ! io, alloc
+    j = ctx_journal(c)
+    if str_len(&j) == 0
+        return 0
+    k = undo_count(&j)
+    # Si ya se guardó este fichero en el turno, no se pisa la imagen previa.
+    i = 0
+    while i < k
+        pad = undo_pad(i)
+        e = json_parse(&fsx_read_text(&(j + "/e-" + pad + ".json")))
+        if json_ok(&e) != 0
+            if str_eq(json_get_str(&e, json_root(&e), &"path"), path) != 0
+                return 0
+        i = i + 1
+    pad = undo_pad(k)
+    pre = ""
+    if fsx_is_file(path) != 0
+        pre = "b-pre-" + pad
+        x = fsx_write(&(j + "/" + pre), &fsx_read_text_max(path, 4194304))
+    entry = jb_obj(&(jb_kv(&"path", &json_quote(path)) + "," + jb_kv(&"pre", &json_quote(&pre))))
+    fsx_write(&(j + "/e-" + pad + ".json"), &entry)
+    0
+
+# Guarda el contenido posterior, para /redo.
+fn undo_after(c: &Ctx, path: &String) -> Int ! io, alloc
+    j = ctx_journal(c)
+    if str_len(&j) == 0
+        return 0
+    k = undo_count(&j) - 1
+    if k < 0
+        return 0
+    x = fsx_write(&(j + "/b-post-" + undo_pad(k)), &fsx_read_text_max(path, 4194304))
+    0
+
+# Marca el turno como completo (solo los completos se deshacen).
+fn undo_finish(c: &Ctx) -> Int ! io, alloc
+    j = ctx_journal(c)
+    if str_len(&j) == 0
+        return 0
+    fsx_write(&(j + "/done"), &"")
+    0
+
+# Restaura las imágenes previas (o las posteriores con `redo`) del turno `dir`.
+fn undo_apply_dir(dir: &String, redo: Int) -> Int ! io, alloc
+    names = fsx_list_dir(dir)
+    n = 0
+    i = 0
+    while i < sk_sl_len(&names)
+        nm = sk_sl_get(&names, i)
+        take = 0
+        if sk_starts_with(nm, &"e-") != 0
+            if sk_ends_with(nm, &".json") != 0
+                take = 1
+        if take != 0
+            d = json_parse(&fsx_read_text(&(dir + "/" + nm)))
+            if json_ok(&d) != 0
+                p = json_get_str(&d, json_root(&d), &"path")
+                pad = str_slice(nm, 2, str_len(&nm) - 5)
+                blob = "b-pre-" + pad
+                if redo != 0
+                    blob = "b-post-" + pad
+                full = dir + "/" + blob
+                if fsx_is_file(&full) != 0
+                    x = fsx_write(&p, &fsx_read_text(&full))
+                else
+                    y = fsx_remove(&p)
+                n = n + 1
+        i = i + 1
+    n
+
+# Turno completo más reciente que se puede deshacer (o rehacer); "" si no hay.
+fn undo_latest(sid: &String, redo: Int) -> String ! io, alloc
+    base = undo_session_dir(sid)
+    names = fsx_list_dir(&base)
+    best = ""
+    i = 0
+    while i < sk_sl_len(&names)
+        nm = sk_sl_get(&names, i)
+        if sk_ends_with(nm, &"/") != 0
+            name = str_slice(nm, 0, str_len(nm) - 1)
+            dir = base + "/" + name
+            ok = 0
+            if fsx_is_file(&(dir + "/done")) != 0
+                ok = 1
+            if redo != 0
+                if fsx_is_file(&(dir + "/undone")) == 0
+                    ok = 0
+                if fsx_is_file(&(dir + "/redone")) != 0
+                    ok = 0
+            else
+                if fsx_is_file(&(dir + "/undone")) != 0
+                    ok = 0
+            if ok != 0
+                if str_len(&best) == 0
+                    best = name.dup()
+                elsif sk_str_cmp(&name, &best) > 0
+                    best = name.dup()
+        i = i + 1
+    best
+
+# Deshace (o rehace) el último turno. Devuelve el número de ficheros, o -1 si no hay nada.
+fn undo_run(sid: &String, redo: Int) -> Int ! io, alloc
+    name = undo_latest(sid, redo)
+    if str_len(&name) == 0
+        return 0 - 1
+    dir = undo_session_dir(sid) + "/" + name
+    if undo_count(&dir) == 0
+        return 0 - 1
+    n = undo_apply_dir(&dir, redo)
+    if redo != 0
+        x = fsx_write(&(dir + "/redone"), &"")
+        y = fsx_remove(&(dir + "/undone"))
+    else
+        y = fsx_write(&(dir + "/undone"), &"")
+        z = fsx_remove(&(dir + "/redone"))
+    n

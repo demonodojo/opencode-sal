@@ -40,9 +40,17 @@ struct Ctx
     call: String
     pending: String
     osc: Int
+    journal: String
+
+fn ctx_journal(c: &Ctx) -> String ! alloc
+    c.journal.dup()
+
+fn ctx_set_journal(c: &mut Ctx, v: &String) -> Int ! alloc
+    c.journal = v.dup()
+    0
 
 fn ctx_new() -> Ctx ! alloc
-    Ctx(Cfg(""), d"", List.new[String](), d"", 0, 0, d"", TokenUsage(0, 0), 0, 0, d"", d"", d"", 0, 0, 0, 0, PermissionState(d"", d"", d""), d"", 0, d"", d"", 0)
+    Ctx(Cfg(""), d"", List.new[String](), d"", 0, 0, d"", TokenUsage(0, 0), 0, 0, d"", d"", d"", 0, 0, 0, 0, PermissionState(d"", d"", d""), d"", 0, d"", d"", 0, d"")
 
 fn ctx_cfg(c: &Ctx) -> &Cfg
     &c.cfg

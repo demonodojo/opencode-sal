@@ -25,7 +25,7 @@ fn main() -> Int ! io, alloc
     f = f + ck_str(&ag_desc(&a), &"Reviews code", 11)
     f = f + ck_str(&ag_mode(&a), &"subagent", 12)
     f = f + ck_str(&ag_model(&a), &"big-model", 13)
-    f = f + ck_str(&ag_allow(&a), &"read,list,glob,grep,bash,todowrite,todoread,skill,task,question", 14)
+    f = f + ck_str(&ag_allow(&a), &"read,list,glob,grep,bash,todowrite,todoread,skill,task,question,memory", 14)
     f = f + ck_str(&ag_perm(&a), &"{\"bash\":\"deny\"}", 15)
     f = f + ck_str(&ag_prompt(&a), &"You review code.", 16)
 

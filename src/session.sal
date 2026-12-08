@@ -72,3 +72,32 @@ fn session_list() -> List[String] ! io, alloc
             x = sk_sl_push(&mut out, str_slice(nm, 0, str_len(nm) - 1))
         i = i + 1
     out
+
+# Número de mensajes de usuario de una sesión (aproxima los turnos; cuenta el resumen de compactación).
+fn session_turns(id: &String) -> Int ! io, alloc
+    msgs = session_load(id)
+    k = 0
+    i = 0
+    while i < sk_sl_len(&msgs)
+        d = json_parse(sk_sl_get(&msgs, i))
+        if json_ok(&d) != 0
+            if str_eq(json_get_str(&d, json_root(&d), &"role"), "user") != 0
+                k = k + 1
+        i = i + 1
+    k
+
+# Primer mensaje de usuario como texto (recortado a `max`), o "".
+fn session_preview(id: &String, max: Int) -> String ! io, alloc
+    msgs = session_load(id)
+    i = 0
+    while i < sk_sl_len(&msgs)
+        d = json_parse(sk_sl_get(&msgs, i))
+        if json_ok(&d) != 0
+            r = json_root(&d)
+            if str_eq(json_get_str(&d, r, &"role"), "user") != 0
+                c = json_get(&d, r, &"content")
+                if c >= 0
+                    if json_is_string(&d, c) != 0
+                        return sk_truncate_middle(&json_str(&d, c), max)
+        i = i + 1
+    ""

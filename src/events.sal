@@ -288,10 +288,14 @@ fn ev_step_start(c: &Ctx) -> Int ! io, alloc
     0
 
 # reason: "stop" | "tool-calls" | "error"
-fn ev_step_finish(c: &Ctx, reason: &String, inp: Int, out: Int) -> Int ! io, alloc
+# `used`/`limit` son los caracteres de historial y el presupuesto del modelo (0 si no se sabe).
+fn ev_step_finish(c: &Ctx, reason: &String, inp: Int, out: Int, used: Int, limit: Int) -> Int ! io, alloc
     if ctx_out(c) == 1
         tokens = jb_obj(&(jb_kv(&"input", &int_to_str(inp)) + "," + jb_kv(&"output", &int_to_str(out)) + "," + jb_kv(&"reasoning", &"0")))
         part = jb_obj(&(jb_kv(&"type", &json_quote(&"step-finish")) + "," + jb_kv(&"reason", &json_quote(&reason)) + "," + jb_kv(&"tokens", &tokens)))
+        if limit > 0
+            ctxj = jb_obj(&(jb_kv(&"used", &int_to_str(used)) + "," + jb_kv(&"limit", &int_to_str(limit))))
+            part = jb_obj(&(jb_kv(&"type", &json_quote(&"step-finish")) + "," + jb_kv(&"reason", &json_quote(&reason)) + "," + jb_kv(&"tokens", &tokens) + "," + jb_kv(&"context", &ctxj)))
         return ev_json(c, &"step_finish", &part)
     0
 

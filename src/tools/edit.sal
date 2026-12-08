@@ -5,6 +5,7 @@ import "salkit/fsx.sal"
 import "salkit/strbuf.sal"
 import "src/tools/common.sal"
 import "src/tools/read.sal"
+import "src/undo.sal"
 import "src/util.sal"
 import "src/agent/ctx.sal"
 
@@ -173,8 +174,10 @@ fn tool_edit(c: &Ctx, d: &JsonDoc, a: Int) -> ToolResult ! io, alloc
         return tr_err(&"oldString and newString are identical; nothing to change")
     if fsx_exists(&path) == 0
         if str_len(old) == 0
+            x = undo_before(c, &path)
             if fsx_write(&path, &new) != 0
                 return tr_err(&("Could not write " + path))
+            y = undo_after(c, &path)
             return tr_ok(&("Created " + path), &path_rel(&cwd_path(), &path))
         return tr_err(&("File not found: " + path))
     if fsx_is_dir(&path) != 0
@@ -187,8 +190,10 @@ fn tool_edit(c: &Ctx, d: &JsonDoc, a: Int) -> ToolResult ! io, alloc
     if edit_failed(&r) != 0
         return tr_err(&edit_text(&r))
     updated = edit_text(&r)
+    x = undo_before(c, &path)
     if fsx_write(&path, &updated) != 0
         return tr_err(&("Could not write " + path))
+    y = undo_after(c, &path)
     reps = r.reps
     ln = line_of(&text, r.pos)
     msg = "Edited " + path + " (" + int_to_str(reps) + " replacement" + select_plural(reps) + ", first at line " + int_to_str(ln) + ")"
@@ -234,8 +239,10 @@ fn tool_multiedit(c: &Ctx, d: &JsonDoc, a: Int) -> ToolResult ! io, alloc
         x = sk_sl_push(&mut summary, "edit " + int_to_str(k) + ": " + int_to_str(r.reps) + " replacement" + select_plural(r.reps) + " at line " + int_to_str(line_of(&cur, r.pos)))
         cur = edit_text(&r)
         n = json_next(&d, n)
+    x = undo_before(c, &path)
     if fsx_write(&path, &cur) != 0
         return tr_err(&("Could not write " + path))
+    y = undo_after(c, &path)
     tr_ok(&("Applied " + int_to_str(k) + " edits to " + path + char_to_str(10) + sk_join(&summary, &char_to_str(10))), &path_rel(&cwd_path(), &path))
 
 fn select_plural(n: Int) -> String

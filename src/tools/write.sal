@@ -2,6 +2,7 @@
 
 import "salkit/fsx.sal"
 import "src/tools/common.sal"
+import "src/undo.sal"
 import "src/util.sal"
 import "src/agent/ctx.sal"
 
@@ -16,8 +17,10 @@ fn tool_write(c: &Ctx, d: &JsonDoc, a: Int) -> ToolResult ! io, alloc
         if fsx_size(&path) == str_len(content)
             if str_eq(fsx_read_text(&path), content) != 0
                 return tr_ok(&(path + " already has exactly this content; nothing was written."), &path_rel(&cwd_path(), &path))
+    x = undo_before(c, &path)
     if fsx_write(&path, &content) != 0
         return tr_err(&("Could not write " + path))
+    y = undo_after(c, &path)
     verb = "Created"
     if existed != 0
         verb = "Overwrote"

@@ -23,11 +23,11 @@ Ya cubierto y no requiere trabajo:
 
 ### A. Uso diario (sin paridad mínima)
 
-- [ ] **A1. Continuidad de sesión en la TUI.** Cada arranque genera un id aleatorio y resetea el log; al cerrar se pierde la conversación.
-- [ ] **A2. Deshacer.** Sin `/undo`, `/redo` ni snapshots por turno.
-- [ ] **A3. `.env` legible.** No hay reglas por defecto para `.env*`, claves ni certificados.
-- [ ] **A4. Tokens y contexto invisibles.** Se acumulan en `Ctx.usage` pero la TUI no los muestra ni avisa de compactación.
-- [ ] **A5. `AGENTS.md` solo en el cwd.** Sin búsqueda ascendente ni imports `@ruta`.
+- [x] **A1. Continuidad de sesión en la TUI.** Cada arranque genera un id aleatorio y resetea el log; al cerrar se pierde la conversación.
+- [x] **A2. Deshacer.** Sin `/undo`, `/redo` ni snapshots por turno.
+- [x] **A3. `.env` legible.** No hay reglas por defecto para `.env*`, claves ni certificados.
+- [x] **A4. Tokens y contexto invisibles.** Se acumulan en `Ctx.usage` pero la TUI no los muestra ni avisa de compactación.
+- [x] **A5. `AGENTS.md` solo en el cwd.** Sin búsqueda ascendente ni imports `@ruta`.
 
 ### B. Paridad con los líderes
 
@@ -57,13 +57,13 @@ Ya cubierto y no requiere trabajo:
 
 Objetivo: usar a diario sin perder trabajo ni filtrar secretos.
 
-- [ ] **1.1 Reanudar sesión en la TUI** (M). Última sesión por defecto, `/new`, `/sessions` con selector de flechas, `--session` al arrancar la TUI. → `src/tui.sal`, `src/session.sal`, `src/main.sal`.
-- [ ] **1.2 Snapshots y `/undo`/`/redo`** (M). Snapshot antes de cada turno (`git stash create` o copia en `sessions/<id>/snapshots/`), deshacer por turno. → nuevo `src/checkpoint.sal`, `src/agent/loop.sal`.
-- [ ] **1.3 Denegar secretos por defecto** (S). `read` deny para `.env`, `.env.*` (salvo `.example`), `**/id_rsa`, `*.pem`, con mensaje al modelo. → `src/perm.sal`.
-- [ ] **1.4 Tokens y contexto en el footer** (S). Modelo, entrada/salida, % de contexto y turno; aviso al compactar. → `src/tui.sal`, `src/events.sal`.
-- [ ] **1.5 `AGENTS.md` ascendente e imports** (S). Hasta la raíz del repo y expansión de `@ruta` (máx. 20 KB). → `src/agent/prompt.sal`.
-- [ ] **1.6 `doom_loop`** (S). Tres llamadas idénticas seguidas → error al modelo pidiendo otro enfoque. → `src/agent/loop.sal`.
-- [ ] **1.7 `/compact` y `/init`** (S). Compactación manual e inicialización de `AGENTS.md` desde el árbol y los comandos de build. → `src/tui.sal`.
+- [x] **1.1 Reanudar sesión en la TUI** (M). Última sesión por defecto, `/new`, `/sessions` con selección por número, `--session` al arrancar la TUI. → `src/tui.sal`, `src/session.sal`, `src/main.sal`.
+- [x] **1.2 Snapshots y `/undo`/`/redo`** (M). Diario de escrituras por turno en `sessions/<id>/undo/`: imagen previa y posterior de cada fichero; `supercoder undo|redo` y `/undo`/`/redo` en la TUI. → nuevo `src/undo.sal`, `src/tools/edit.sal`, `src/tools/write.sal`, `src/agent/run.sal`.
+- [x] **1.3 Denegar secretos por defecto** (S). `read` deny para `.env`, `.env.*` (salvo `.example`), `**/id_rsa`, `*.pem`, con mensaje al modelo. → `src/perm.sal`.
+- [x] **1.4 Tokens y contexto en el footer** (S). Tokens acumulados y % de contexto en la barra superior. Falta el aviso explícito al compactar. → `src/tui.sal`, `src/events.sal`.
+- [x] **1.5 `AGENTS.md` ascendente e imports** (S). Hasta la raíz del repo y expansión de `@ruta` (máx. 20 KB). → `src/agent/prompt.sal`.
+- [x] **1.6 `doom_loop`** (S). Tres llamadas idénticas seguidas → error al modelo pidiendo otro enfoque. → `src/agent/loop.sal`.
+- [x] **1.7 `/compact` y `/init`** (S). Compactación manual e inicialización de `AGENTS.md` desde el árbol y los comandos de build. → `src/tui.sal`.
 
 Criterio de aceptación: cerrar y reabrir la TUI recupera la conversación; editar y `/undo`
 deja el fichero como estaba; pedir `.env` devuelve denegación; el footer muestra tokens.
@@ -114,6 +114,13 @@ contra servidor local; PTY de `/review`.
 - [ ] **D2. Proveedor de `websearch`.** SearXNG autoalojado, Brave/Tavily, o solo `webfetch` en la Fase 3.
 - [ ] **D3. Alcance del sandbox.** ¿`bwrap` en Linux y confinamiento del guest en soso, o algo multiplataforma desde el inicio?
 - [ ] **D4. Servidor/SDK.** Aplazado hasta que Fases 1–2 estén estables.
+
+## Notas de implementación (Fase 1)
+
+- La TUI guarda la última sesión en `$SUPERCODER_HOME/tui-last` y reconstruye el historial visible desde `messages.json` al arrancar.
+- El diario de `undo` solo cubre ficheros escritos por `write`, `edit` y `multiedit` (hasta 4 MB por imagen); los cambios hechos con `bash` no se capturan.
+- Los secretos se deniegan también por `grep` (se saltan) y por comandos que imprimen ficheros; `--yes` no salta esta denegación.
+- Pruebas añadidas: `tests/test_fase1.py` (secretos, AGENTS.md jerárquico, doom loop, undo/redo).
 
 ## Orden recomendado
 

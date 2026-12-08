@@ -219,6 +219,17 @@ fn compact_apply(c: &mut Ctx, b: Int) -> Int ! io, alloc
 fn compact_over(c: &Ctx) -> Int ! alloc
     compact_policy(c).over(ctx_msgs(c))
 
+# Compactación explícita (comando /compact): recorta y resume aunque no se haya llegado al límite.
+# Devuelve 1 si el historial cambió.
+fn compact_now(c: &mut Ctx) -> Int ! io, alloc
+    x = compact_trim(c)
+    y = compact_summarize(c)
+    if y > 0
+        return 1
+    if x > 0
+        return 1
+    0
+
 # Llamar antes de cada petición. Devuelve 1 si el historial cambió.
 fn compact_if_needed(c: &mut Ctx) -> Int ! io, alloc
     if compact_over(c) == 0

@@ -1,0 +1,98 @@
+# Inicialización del proyecto: escribe un AGENTS.md con los comandos de build y test
+# detectados y un mapa del árbol. No llama al modelo.
+
+import "salkit/fsx.sal"
+import "salkit/strbuf.sal"
+import "src/util.sal"
+
+# Comandos de build y test según los ficheros de la raíz; "" si no se reconoce nada.
+fn init_build_cmd() -> String ! io, alloc
+    if fsx_is_file(&"Sal.toml") != 0
+        if fsx_is_file(&"build.sh") != 0
+            return "./build.sh"
+        return "sal build src/main.sal"
+    if fsx_is_file(&"Cargo.toml") != 0
+        return "cargo build"
+    if fsx_is_file(&"package.json") != 0
+        return "npm install"
+    if fsx_is_file(&"go.mod") != 0
+        return "go build ./..."
+    if fsx_is_file(&"Makefile") != 0
+        return "make"
+    if fsx_is_file(&"justfile") != 0
+        return "just"
+    if fsx_is_file(&"pyproject.toml") != 0
+        return "python -m build"
+    ""
+
+fn init_test_cmd() -> String ! io, alloc
+    if fsx_is_file(&"Cargo.toml") != 0
+        return "cargo test"
+    if fsx_is_file(&"go.mod") != 0
+        return "go test ./..."
+    if fsx_is_file(&"package.json") != 0
+        return "npm test"
+    if fsx_is_file(&"pyproject.toml") != 0
+        return "pytest"
+    if fsx_is_file(&"Sal.toml") != 0
+        if fsx_is_file(&"tests/probar_sal.sh") != 0
+            return "./tests/probar_sal.sh"
+        if fsx_is_dir(&"tests") != 0
+            return "make test  # revisa tests/"
+    if fsx_is_file(&"Makefile") != 0
+        return "make test"
+    ""
+
+# Entradas visibles de la raíz (hasta 12), carpetas primero y con "/" al final.
+fn init_layout() -> List[String] ! io, alloc
+    names = fsx_list_dir(&".")
+    dirs = sk_sl_new()
+    files = sk_sl_new()
+    i = 0
+    while i < sk_sl_len(&names)
+        nm = sk_sl_get(&names, i)
+        if str_len(nm) > 0
+            if str_char(nm, 0) != 46
+                if sk_ends_with(nm, &"/") != 0
+                    x = sk_sl_push(&mut dirs, nm.dup())
+                else
+                    x = sk_sl_push(&mut files, nm.dup())
+        i = i + 1
+    x = sk_sl_sort(&mut dirs)
+    y = sk_sl_sort(&mut files)
+    out = sk_sl_new()
+    i = 0
+    while i < sk_sl_len(&dirs)
+        if sk_sl_len(&out) < 12
+            z = sk_sl_push(&mut out, sk_sl_get(&dirs, i).dup())
+        i = i + 1
+    i = 0
+    while i < sk_sl_len(&files)
+        if sk_sl_len(&out) < 12
+            z = sk_sl_push(&mut out, sk_sl_get(&files, i).dup())
+        i = i + 1
+    out
+
+# Contenido de AGENTS.md con lo detectado.
+fn init_agents_text() -> String ! io, alloc
+    nl = char_to_str(10)
+    build = init_build_cmd()
+    test = init_test_cmd()
+    lay = init_layout()
+    out = "# AGENTS.md" + nl + nl
+    out = out + "## Build" + nl
+    if str_len(&build) > 0
+        out = out + "- `" + build + "`" + nl
+    else
+        out = out + "- (no detectado; escribe aquí el comando de build)" + nl
+    out = out + nl + "## Test" + nl
+    if str_len(&test) > 0
+        out = out + "- `" + test + "`" + nl
+    else
+        out = out + "- (no detectado; escribe aquí el comando de tests)" + nl
+    out = out + nl + "## Layout" + nl
+    i = 0
+    while i < sk_sl_len(&lay)
+        out = out + "- `" + sk_sl_get(&lay, i) + "`" + nl
+        i = i + 1
+    out + nl + "## Conventions" + nl + "- Follow the style and conventions of the surrounding code." + nl + "- Make small, focused changes; do not refactor or add features that were not asked for." + nl + "- Run the build and tests before finishing, and fix any failure you caused." + nl

@@ -1,18 +1,24 @@
 import "io/io.sal"
+import "salkit/fsx.sal"
 import "salkit/strbuf.sal"
 import "salkit/int.sal"
+import "src/agent/compact.sal"
+import "src/agent/ctx.sal"
 import "src/agent/run.sal"
 import "src/agents.sal"
+import "src/config.sal"
+import "src/init.sal"
 import "src/memory.sal"
 import "src/session.sal"
 import "src/skills.sal"
+import "src/undo.sal"
 import "src/tui.sal"
 
 fn version_str() -> String
     "supercoder-sal 0.5.0"
 
 fn usage() -> String ! alloc
-    "uso: supercoder run [--format json] [--session ID] [--continue] [--max-turns N] [--model MODELO] [--agent NOMBRE] [--interactive] [--yes] [--osc7501] [--file RUTA]... PROMPT" + char_to_str(10) + "     supercoder session list" + char_to_str(10) + "     supercoder agents" + char_to_str(10) + "     supercoder skills" + char_to_str(10) + "     supercoder memory [add TEXTO | search CONSULTA | remove CONSULTA]" + char_to_str(10) + "     supercoder tool NOMBRE JSON [--yes]" + char_to_str(10) + "     supercoder --version"
+    "uso: supercoder run [--format json] [--session ID] [--continue] [--max-turns N] [--model MODELO] [--agent NOMBRE] [--interactive] [--yes] [--osc7501] [--file RUTA]... PROMPT" + char_to_str(10) + "     supercoder session list" + char_to_str(10) + "     supercoder agents" + char_to_str(10) + "     supercoder skills" + char_to_str(10) + "     supercoder memory [add TEXTO | search CONSULTA | remove CONSULTA]" + char_to_str(10) + "     supercoder compact [--session ID] [--model MODELO]" + char_to_str(10) + "     supercoder init" + char_to_str(10) + "     supercoder undo|redo [--session ID]" + char_to_str(10) + "     supercoder tool NOMBRE JSON [--yes]" + char_to_str(10) + "     supercoder --version"
 
 # 1 si `a` es una opción que lleva valor.
 fn flag_takes_value(a: &String) -> Int
@@ -153,6 +159,57 @@ fn cmd_memory() -> Int ! io, alloc
     w = Fd.new(1).write_str(&(text + char_to_str(10)))
     0
 
+# Compacta a mano el historial de una sesión (lo usa `/compact` en la TUI).
+fn cmd_compact() -> Int ! io, alloc
+    sid = opt_value(argc(), &"--session", &"--session", &"default")
+    msgs = session_load(&sid)
+    if sk_sl_len(&msgs) == 0
+        w = Fd.new(1).write_str(&("(sesión vacía: " + sid + ")" + char_to_str(10)))
+        return 1
+    before = sk_sl_len(&msgs)
+    c = ctx_new()
+    cfg = cfg_load()
+    _a = ctx_set_cfg(&mut c, cfg)
+    model = cfg_model_for(ctx_cfg(&c), &opt_value(argc(), &"--model", &"-m", &""))
+    _b = ctx_set_model(&mut c, &model)
+    _c = ctx_set_session(&mut c, &sid)
+    _d = ctx_set_msgs(&mut c, msgs)
+    changed = compact_now(&mut c)
+    after = sk_sl_len(ctx_msgs(&c))
+    if changed == 0
+        w = Fd.new(1).write_str(&("nada que compactar (" + int_to_str(before) + " mensajes)" + char_to_str(10)))
+        return 0
+    _s = session_save(&sid, ctx_msgs(&c))
+    w = Fd.new(1).write_str(&("contexto compactado: " + int_to_str(before) + " → " + int_to_str(after) + " mensajes" + char_to_str(10)))
+    0
+
+# Escribe un AGENTS.md inicial si no existe.
+fn cmd_init() -> Int ! io, alloc
+    if fsx_is_file(&(cwd_path() + "/AGENTS.md")) != 0
+        w = Fd.new(2).write_str(&("AGENTS.md ya existe; no se sobrescribe" + char_to_str(10)))
+        return 1
+    if fsx_write(&"AGENTS.md", &init_agents_text()) != 0
+        w = Fd.new(2).write_str(&("no se pudo escribir AGENTS.md" + char_to_str(10)))
+        return 1
+    w = Fd.new(1).write_str(&("creado AGENTS.md con los comandos detectados" + char_to_str(10)))
+    0
+
+# Deshace o rehace el último turno de una sesión.
+fn cmd_undo(redo: Int) -> Int ! io, alloc
+    sid = opt_value(argc(), &"--session", &"--session", &"default")
+    n = undo_run(&sid, redo)
+    if n < 0
+        if redo != 0
+            w = Fd.new(1).write_str(&("nada que rehacer" + char_to_str(10)))
+        else
+            w = Fd.new(1).write_str(&("nada que deshacer" + char_to_str(10)))
+        return 1
+    verb = "deshecho"
+    if redo != 0
+        verb = "rehecho"
+    w = Fd.new(1).write_str(&("· " + verb + " el último turno (" + int_to_str(n) + " ficheros)" + char_to_str(10)))
+    0
+
 fn cmd_tool() -> Int ! io, alloc
     if argc() < 4
         w = Fd.new(2).write_str(&("uso: supercoder tool NOMBRE JSON [--yes]" + char_to_str(10)))
@@ -176,8 +233,13 @@ fn cmd_session() -> Int ! io, alloc
 
 fn main() -> Int ! io, alloc
     if argc() < 2
-        return tui_loop()
+        return tui_loop(&"")
     a1 = argv(1)
+    if str_eq(a1, "--session") != 0
+        if argc() >= 3
+            return tui_loop(&argv(2))
+        w = Fd.new(2).write_str(&("uso: supercoder --session ID" + char_to_str(10)))
+        return 2
     if str_eq(a1, "--version") != 0
         w = Fd.new(1).write_str(&(version_str() + char_to_str(10)))
         return 0
@@ -187,6 +249,14 @@ fn main() -> Int ! io, alloc
         return cmd_skills()
     if str_eq(a1, "memory") != 0
         return cmd_memory()
+    if str_eq(a1, "compact") != 0
+        return cmd_compact()
+    if str_eq(a1, "init") != 0
+        return cmd_init()
+    if str_eq(a1, "undo") != 0
+        return cmd_undo(0)
+    if str_eq(a1, "redo") != 0
+        return cmd_undo(1)
     if str_eq(a1, "tool") != 0
         return cmd_tool()
     if str_eq(a1, "session") != 0

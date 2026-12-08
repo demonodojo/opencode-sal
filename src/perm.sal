@@ -200,8 +200,31 @@ fn perm_list_flags_only(words: &List[String]) -> Int ! alloc
         i = i + 1
     1
 
+# 1 si un comando de shell que puede imprimir ficheros recibe uno que parece tener secretos.
+fn perm_bash_secret(cmd: &String) -> Int ! alloc
+    words = sk_split_char(&sk_trim(&cmd), 32)
+    n = sk_sl_len(&words)
+    if n < 2
+        return 0
+    readers = sk_split_char(&"cat,tac,head,tail,less,more,bat,xxd,od,strings,nl,grep,rg,awk,sed,cut,sort,uniq,diff,file,stat,cp,scp,rsync,tar,zip,curl,wget,base64,openssl,git,sh,bash,node,python,python3", 44)
+    if sk_sl_contains(&readers, sk_sl_get(&words, 0)) == 0
+        return 0
+    i = 1
+    while i < n
+        w = sk_sl_get(&words, i)
+        if str_len(w) > 0
+            if secret_file_name(&path_basename(&w)) != 0
+                return 1
+        i = i + 1
+    0
+
 fn perm_default(kind: &String, subject: &String) -> Int ! alloc
+    if str_eq(kind, "read") != 0
+        if secret_file_name(&path_basename(&subject)) != 0
+            return 2
     if str_eq(kind, "bash") != 0
+        if perm_bash_secret(&subject) != 0
+            return 2
         if perm_bash_readonly(&subject) != 0
             return 0
         return 1
@@ -370,6 +393,15 @@ fn perm_gate(c: &mut Ctx, kind: &String, subject: &String, input_json: &String) 
         return ""
     title = kind + ": " + subject
     if dec == 2
+        hit = 0
+        if str_eq(kind, "read") != 0
+            if secret_file_name(&path_basename(&subject)) != 0
+                hit = 1
+        if str_eq(kind, "bash") != 0
+            if perm_bash_secret(&subject) != 0
+                hit = 1
+        if hit != 0
+            return "Permission denied: " + title + " touches a file that looks like it holds secrets (.env, keys or certificates). Reading it is disabled by default. Ask the user to paste only the non-secret lines, or allow it explicitly in the \"permission\" section of supercoder.json."
         return "Permission denied by the permission rules: " + title + ". Do not retry this call; choose another approach or tell the user."
     if perm_resolve(c, &kind, &subject, &title, &input_json) != 0
         return ""

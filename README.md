@@ -26,10 +26,13 @@ soso-pkg instalar supercoder-sal
 
 ## Comandos
 
-- `supercoder` — TUI (logo, sesión y compositor, como OpenCode); `exit`/`quit`/EOF para salir; el primer Ctrl-C cancela el turno en marcha (o pide confirmación si la TUI está parada) y el segundo sale. Ctrl-V pega una imagen del portapapeles (se ve como `[Image]` y el retroceso quita la última); sin portapapeles gráfico (soso), escribe o pega la ruta de la imagen y pulsa Intro, o menciónala con `@ruta` en el mensaje. Las flechas ↑/↓ recorren los mensajes ya enviados y PgUp/PgDn el historial de la pantalla. El compositor muestra una ayuda cuando está vacío; Ctrl-U borra la línea y Ctrl-W la palabra anterior. Lo que escribes mientras el agente trabaja se ve en el compositor (las flechas no se cuelan como texto) y pasa al siguiente mensaje. Cada turno corre en un proceso `supercoder run` aparte y los permisos se preguntan en línea (`[s]i / [a]siempre / [N]o`).
+- `supercoder` — TUI (logo, sesión y compositor, como OpenCode); `exit`/`quit`/EOF para salir; el primer Ctrl-C cancela el turno en marcha (o pide confirmación si la TUI está parada) y el segundo sale. Ctrl-V pega una imagen del portapapeles (se ve como `[Image]` y el retroceso quita la última); sin portapapeles gráfico (soso), escribe o pega la ruta de la imagen y pulsa Intro, o menciónala con `@ruta` en el mensaje. Las flechas ↑/↓ recorren los mensajes ya enviados y PgUp/PgDn el historial de la pantalla. El compositor muestra una ayuda cuando está vacío; Ctrl-U borra la línea y Ctrl-W la palabra anterior. Lo que escribes mientras el agente trabaja se ve en el compositor (las flechas no se cuelan como texto) y pasa al siguiente mensaje. Cada turno corre en un proceso `supercoder run` aparte y los permisos se preguntan en línea (`[s]i / [a]siempre / [N]o`). La TUI reanuda al arrancar la última sesión (o la de `--session ID`); `/new` empieza otra, `/sessions` las lista y `/sessions N` cambia, `/undo` y `/redo` revierten o restauran el último turno, y `/compact` e `/init` resumen el historial y crean `AGENTS.md`. La barra superior muestra los tokens acumulados y el porcentaje de contexto usado.
 - `supercoder --version` (0.5.0)
 - `supercoder run [opciones] <prompt>` — agente de código con herramientas, historial real, permisos, subagentes e imágenes (ver abajo)
 - `supercoder session list` — sesiones guardadas
+- `supercoder undo|redo [--session ID]` — deshace o rehace las escrituras del último turno
+- `supercoder compact [--session ID]` — resume el historial a mano
+- `supercoder init` — crea `AGENTS.md` con los comandos de build y test detectados
 - `supercoder agents` — agentes disponibles
 - `supercoder skills` — skills descubiertos (proyecto y usuario)
 - `supercoder tool NOMBRE JSON [--yes]` — ejecuta una herramienta sin modelo (depuración)
@@ -51,11 +54,15 @@ soso-pkg instalar supercoder-sal
 | `--file RUTA` | Adjunta un fichero o una imagen (repetible); también `@ruta` en el prompt |
 | `--` | Lo que sigue es el prompt |
 
-El historial completo se guarda en `$SUPERCODER_HOME/sessions/<id>/messages.json` (por defecto `~/.local/share/supercoder`, `/var/supercoder` en soso), junto con las tareas (`todos.json`) y los permisos concedidos con «siempre» (`grants.txt`).
+El historial completo se guarda en `$SUPERCODER_HOME/sessions/<id>/messages.json` (por defecto `~/.local/share/supercoder`, `/var/supercoder` en soso), junto con las tareas (`todos.json`), los permisos concedidos con «siempre» (`grants.txt`) y las imágenes previas y posteriores de cada turno en `undo/` (hasta 4 MB por fichero) para `undo`/`redo`.
 
 ### Herramientas
 
 `read` (líneas numeradas, directorios, imágenes; si el fichero no existe sugiere nombres parecidos), `write`, `edit` (texto exacto, tolera la sangría y los finales CRLF, `replaceAll`; devuelve un fragmento del resultado y, si falla, dónde aparece la primera línea), `multiedit` (varias sustituciones atómicas en un fichero), `list`, `glob`, `grep` (regex o literal, `include`, `ignoreCase`, `context`), `bash` (timeout, salida recortada; un proceso en segundo plano no bloquea la orden), `todowrite`/`todoread`, `skill`, `memory` y `task` (subagentes). Los esquemas JSON se envían al modelo y los argumentos se validan; los errores vuelven al modelo para que corrija.
+
+### Instrucciones del proyecto
+
+`AGENTS.md` o, si no existe, `CLAUDE.md`, se buscan desde el directorio de trabajo hasta la raíz del repositorio (donde está `.git`, o la raíz del sistema si no hay); se cargan de la raíz al cwd, y el más cercano va al final y manda. Un fichero puede incluir otros con una línea `@ruta` (relativa a él, hasta dos niveles). Cada fichero se corta a 20000 bytes.
 
 ### Skills
 
@@ -78,7 +85,7 @@ El modelo las gestiona con la herramienta `memory`: `add` guarda una nota (no du
 { "permission": { "edit": "allow", "bash": { "git status*": "allow", "rm *": "deny", "*": "ask" }, "external_directory": "ask" } }
 ```
 
-Valores `allow`, `ask`, `deny`; en un objeto de patrones gana la última regla que casa. Por defecto: leer y editar `allow`, `bash` solo `allow` para comandos de lectura (`ls`, `git status`…), rutas fuera del directorio de trabajo `ask`. Sin cliente (`--interactive`) ni `--yes`, un `ask` se rechaza con un mensaje para el modelo.
+Valores `allow`, `ask`, `deny`; en un objeto de patrones gana la última regla que casa. Por defecto: leer y editar `allow`, `bash` solo `allow` para comandos de lectura (`ls`, `git status`…), rutas fuera del directorio de trabajo `ask`. Sin cliente (`--interactive`) ni `--yes`, un `ask` se rechaza con un mensaje para el modelo. Los ficheros que parecen contener secretos (`.env` y `.env.*` salvo `.example`/`.sample`/`.template`, `id_rsa`, `*.pem`, `*.p12`, `*.pfx`, `.netrc`, `.git-credentials`, `.npmrc`, `.pypirc`) están **denegados** a `read`, a `grep` y a los comandos que los imprimen (`cat`, `grep`, `cp`…), también con `--yes`; se permiten explícitamente con `permission` o `permission.bash`.
 
 ### Agentes y subagentes
 
@@ -90,7 +97,9 @@ Un modelo con `"vision": true` recibe las imágenes como partes `image_url`. Los
 
 ### Contexto y streaming
 
-Antes de cada petición se compacta el historial si pasa de 56 mensajes o de `"context_chars"` (recorta salidas antiguas y, si no basta, las resume con el modelo). `"stream": true` en un modelo usa SSE y emite eventos `text_delta`.
+Antes de cada petición se compacta el historial si pasa de 56 mensajes o de `"context_chars"` (recorta salidas antiguas y, si no basta, las resume con el modelo); `/compact` o `supercoder compact` lo fuerzan. `"stream": true` en un modelo usa SSE y emite eventos `text_delta`, y `step_finish` incluye `context.used`/`context.limit`.
+
+Si el modelo repite tres veces seguidas la misma llamada con los mismos argumentos, la tercera no se ejecuta: recibe un error que le obliga a cambiar de enfoque.
 
 ### Estado en el terminal (OSC 7501)
 

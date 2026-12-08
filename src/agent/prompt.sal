@@ -23,17 +23,89 @@ fn prompt_env(c: &Ctx) -> String ! io, alloc
     nl = char_to_str(10)
     "# Environment" + nl + "Working directory: " + cwd_path() + nl + "Platform: " + prompt_platform() + nl + "Shell: " + ctx_shell(c) + nl + "Today's date: " + today_str()
 
-# Instrucciones del proyecto: AGENTS.md o, si no existe, CLAUDE.md (máx. 20000 bytes).
+# Directorios del cwd hasta la raíz del repositorio (donde está .git) o del sistema, sin repetir.
+fn prompt_rules_dirs() -> List[String] ! io, alloc
+    dirs = sk_sl_new()
+    d = cwd_path()
+    stop = 0
+    while stop == 0
+        x = sk_sl_push(&mut dirs, d)
+        if fsx_exists(&(d + "/.git")) != 0
+            stop = 1
+        else
+            parent = path_dirname(&d)
+            if str_eq(parent, d) != 0
+                stop = 1
+            else
+                d = parent
+    dirs
+
+# Ficheros de instrucciones de la jerarquía, de la raíz al cwd (el cwd va al final y manda).
+# En cada nivel vale AGENTS.md o, si no existe, CLAUDE.md.
+fn prompt_rules_files() -> List[String] ! io, alloc
+    dirs = prompt_rules_dirs()
+    out = sk_sl_new()
+    i = sk_sl_len(&dirs) - 1
+    while i >= 0
+        dir = sk_sl_get(&dirs, i)
+        a = dir + "/AGENTS.md"
+        c = dir + "/CLAUDE.md"
+        if fsx_is_file(&a) != 0
+            x = sk_sl_push(&mut out, a)
+        elsif fsx_is_file(&c) != 0
+            x = sk_sl_push(&mut out, c)
+        i = i - 1
+    out
+
+# Texto con las líneas `@ruta` sustituidas por el fichero (relativo al que las incluye).
+# `depth` limita la recursión a 2 niveles.
+fn prompt_expand_imports(file: &String, text: &String, depth: Int) -> String ! io, alloc
+    nl = char_to_str(10)
+    base = path_dirname(&file)
+    lines = sk_split_lines(&text)
+    out = sk_sl_new()
+    i = 0
+    while i < sk_sl_len(&lines)
+        ln = sk_sl_get(&lines, i)
+        t = sk_trim(&ln)
+        done = 0
+        if depth < 2
+            if str_len(t) > 1
+                if str_char(t, 0) == 64
+                    rel = str_slice(t, 1, str_len(t))
+                    p = rel.dup()
+                    if str_char(&rel, 0) != 47
+                        p = path_norm(&(base + "/" + rel))
+                    if fsx_is_file(&p) != 0
+                        sub = fsx_read_text_max(&p, 20000)
+                        x = sk_sl_push(&mut out, prompt_expand_imports(&p, &sub, depth + 1))
+                        done = 1
+        if done == 0
+            x = sk_sl_push(&mut out, ln.dup())
+        i = i + 1
+    sk_join(&out, &nl)
+
+# Instrucciones del proyecto: AGENTS.md (o CLAUDE.md) desde la raíz del repo hasta el cwd,
+# con los imports `@ruta` expandidos. Cada fichero se corta a 20000 bytes.
 fn prompt_project_rules() -> String ! io, alloc
-    name = "AGENTS.md"
-    text = fsx_read_text_max(&name, 20000)
-    if str_len(sk_trim(&text)) == 0
-        name = "CLAUDE.md"
-        text = fsx_read_text_max(&name, 20000)
-    if str_len(sk_trim(&text)) == 0
+    files = prompt_rules_files()
+    if sk_sl_len(&files) == 0
         return ""
     nl = char_to_str(10)
-    "# Project instructions (" + name + ")" + nl + text
+    dirs = prompt_rules_dirs()
+    top = sk_sl_get(&dirs, sk_sl_len(&dirs) - 1).dup()
+    out = ""
+    i = 0
+    while i < sk_sl_len(&files)
+        f = sk_sl_get(&files, i)
+        text = prompt_expand_imports(&f, &fsx_read_text_max(&f, 20000), 0)
+        if str_len(sk_trim(&text)) > 0
+            rel = path_rel(&top, &f)
+            out = out + nl + nl + "## " + rel + nl + text
+        i = i + 1
+    if str_len(out) == 0
+        return ""
+    "# Project instructions" + nl + "Files from the repository root down to the working directory; the closest comes last and takes precedence." + out
 
 # Compone el prompt completo. `extra` es el prompt propio del agente (puede ser "").
 fn prompt_build(c: &Ctx, extra: &String) -> String ! io, alloc

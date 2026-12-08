@@ -9,6 +9,7 @@ import "src/agent/loop.sal"
 import "src/agent/messages.sal"
 import "src/agent/prompt.sal"
 import "src/agents.sal"
+import "src/undo.sal"
 import "src/config.sal"
 import "src/events.sal"
 import "src/osc.sal"
@@ -56,7 +57,7 @@ fn run_claude(c: &mut Ctx, prompt: &String, files: &String) -> Int ! io, alloc
     if cs_launched(&st) == 0
         x = ev_error(&c, &"no se pudo lanzar claude: ¿está instalado y en el PATH?")
         x = osc_error(&c, &"no se pudo lanzar claude")
-        y = ev_step_finish(&c, &"error", 0, 0)
+        y = ev_step_finish(&c, &"error", 0, 0, 0, 0)
         return 1
     claude_finish(c, &st, &prompt)
 
@@ -79,11 +80,11 @@ fn claude_finish(c: &mut Ctx, st: &CsState, prompt: &String) -> Int ! io, alloc
         elsif str_len(txt) > 0
             y2 = ev_error(&c, &txt)
             z1 = osc_error(&c, &txt)
-        z = ev_step_finish(&c, &"error", cs_in(st), cs_out(st))
+        z = ev_step_finish(&c, &"error", cs_in(st), cs_out(st), 0, 0)
         return 1
     w = ctx_msgs_mut(c).push(msg_user(&prompt))
     w2 = ctx_msgs_mut(c).push(msg_assistant(&txt, &List.new[Call]()))
-    w3 = ev_step_finish(&c, &"stop", cs_in(st), cs_out(st))
+    w3 = ev_step_finish(&c, &"stop", cs_in(st), cs_out(st), 0, 0)
     w5 = osc_done(&c, &txt)
     w4 = session_save(&ctx_session(c), ctx_msgs(c))
     0
@@ -141,7 +142,11 @@ method RunOptions.run(&self) -> Int ! io, alloc
     x = ctx_set_tools(&mut c, &defs)
     user_message = attach_user_message(&mut c, &skill_expand_prompt(&self.prompt), &self.files)
     x = ctx_msgs_mut(&mut c).push(user_message)
+    jr = undo_new_journal(&ctx_session(&c))
+    x = ctx_set_journal(&mut c, &jr)
     agent_loop(&mut c)
+    y = undo_finish(&c)
+    0
 
 # `supercoder tool NOMBRE JSON`: ejecuta una herramienta sin modelo (depuración y pruebas).
 # Escribe la salida por stdout y devuelve 0 si fue bien, 1 si la herramienta falló.
