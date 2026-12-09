@@ -194,6 +194,20 @@ Antes de cada petición se compacta el historial si pasa de 56 mensajes o de `"c
 
 Si el modelo repite tres veces seguidas la misma llamada con los mismos argumentos, la tercera no se ejecuta: recibe un error que le obliga a cambiar de enfoque.
 
+### Tema, atajos y avisos
+
+La TUI admite tres presets de color además del de por defecto, y permite cambiar cada tono (índices de la paleta de 256 colores; `0` desactiva ese color):
+
+```json
+{
+  "theme": "default",
+  "keys": { "cancel": "ctrl-x", "clear_line": "ctrl-u" },
+  "notify": "osc"
+}
+```
+
+`"theme"` es `default`, `light`, `solarized` o `mono` (sin color), o un objeto `{ "accent": 81, "ok": 114, "info": 75, "warn": 221, "err": 203, "dim": 245 }`. En la TUI, `/theme` lista los presets y `/theme NOMBRE` cambia la paleta al momento. `"keys"` sobrescribe los atajos `cancel` (Ctrl-C), `eof` (Ctrl-D), `clear_line` (Ctrl-U), `delete_word` (Ctrl-W) y `paste_image` (Ctrl-V) con `ctrl-a`…`ctrl-z`, `tab`, `enter`, `esc`, `space` o un carácter suelto. `"notify"` decide cómo avisar al terminar un turno o una tarea de fondo: `bell` (por defecto), `off`, `osc` (secuencia `OSC 9`, que los terminales modernos muestran como notificación del sistema) o `command`, que ejecuta `"notify_command"` con el texto como `$1`.
+
 ### Estado en el terminal (OSC 7501)
 
 El protocolo [OSC 7501](https://gist.github.com/mitchellh/7acae3abd8355c1c00287d67e96c913a) (Program Status Protocol) permite que el terminal sepa qué hace el agente y avise cuando necesita algo. `supercoder run` escribe un informe por stderr antes de cada paso (`state=working:app=supercoder:msg=<base64>`), al pedir un permiso (`state=blocked:kind=permission`) y al terminar (`done` o `error`), de modo que la pestaña o el panel del terminal muestra el estado aunque esté en segundo plano. La TUI informa además `state=idle` al arrancar, para que el terminal (p. ej. Herdr) la reconozca como agente antes del primer turno; después de cada turno no lo repite, para no pisar el `done` del hijo.

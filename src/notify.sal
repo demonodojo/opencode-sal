@@ -1,0 +1,80 @@
+# Avisos de la TUI al terminar un turno o una tarea en segundo plano.
+#
+#   "notify": "bell" | "off" | "osc" | "command"
+#   "notify_command": "notify-send supercoder"   # recibe el texto como $1
+#
+# `bell` escribe el carácter de campana; `osc` manda `OSC 9` (iTerm2, kitty, WezTerm,
+# Windows Terminal lo muestran como notificación del sistema); `command` ejecuta el
+# comando configurado con `sh -c`. Se escribe por stderr, el terminal del usuario, para no
+# mezclarse con la salida del hijo. Sin configuración se mantiene la campana.
+
+import "salkit/json.sal"
+import "salkit/strbuf.sal"
+import "salkit/proc.sal"
+import "src/config.sal"
+import "src/util.sal"
+
+fn notify_mode(c: &Cfg) -> String ! alloc
+    d = cfg_doc(c)
+    n = json_get(&d, json_root(&d), &"notify")
+    if n < 0
+        return "bell"
+    if json_is_string(&d, n) != 0
+        v = sk_lower(&json_get_str(&d, json_root(&d), &"notify"))
+        if str_eq(&v, "off") != 0
+            return "off"
+        if str_eq(&v, "osc") != 0
+            return "osc"
+        if str_eq(&v, "command") != 0
+            return "command"
+        return "bell"
+    if json_is_object(&d, n) != 0
+        m = json_get(&d, n, &"mode")
+        if m >= 0
+            if json_is_string(&d, m) != 0
+                return sk_lower(&json_str(&d, m))
+    "bell"
+
+fn notify_command(c: &Cfg) -> String ! alloc
+    d = cfg_doc(c)
+    n = json_get(&d, json_root(&d), &"notify")
+    if n >= 0
+        if json_is_object(&d, n) != 0
+            m = json_get(&d, n, &"command")
+            if m >= 0
+                if json_is_string(&d, m) != 0
+                    return json_str(&d, m).dup()
+    cfg_top_str(c, &"notify_command")
+
+# Texto de una línea y acotado: lo que va a la campana, a OSC o al comando externo.
+fn notify_text(s: &String) -> String ! alloc
+    one = sk_replace_all(s, &char_to_str(10), &" ")
+    t = sk_trim(&one)
+    if str_len(&t) > 160
+        t = str_slice(&t, 0, 160)
+    t
+
+# Envía el aviso por el canal configurado; 0 si está desactivado o falla.
+fn notify_send(msg: &String) -> Int ! io, alloc
+    c = cfg_load()
+    mode = notify_mode(&c)
+    t = notify_text(msg)
+    if str_eq(&mode, "off") != 0
+        return 0
+    if str_eq(&mode, "osc") != 0
+        return Fd.new(2).write_str(&(char_to_str(27) + "]9;" + t + char_to_str(7)))
+    if str_eq(&mode, "command") != 0
+        cmd = notify_command(&c)
+        if str_len(&cmd) == 0
+            return Fd.new(2).write_str(&char_to_str(7))
+        args = sk_sl_new()
+        _a0 = sk_sl_push(&mut args, "sh")
+        _a1 = sk_sl_push(&mut args, "-c")
+        _a2 = sk_sl_push(&mut args, cmd)
+        _a3 = sk_sl_push(&mut args, "supercoder")
+        _a4 = sk_sl_push(&mut args, t)
+        r = proc_run(&"/bin/sh", &args, &"", 5000, 4096)
+        if proc_exit(&r) != 0
+            return 0
+        return 1
+    Fd.new(2).write_str(&char_to_str(7))

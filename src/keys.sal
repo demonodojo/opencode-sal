@@ -1,0 +1,126 @@
+# Atajos del compositor de la TUI.
+#
+#   "keys": { "cancel": "ctrl-c", "eof": "ctrl-d", "clear_line": "ctrl-u",
+#             "delete_word": "ctrl-w", "paste_image": "ctrl-v" }
+#
+# Cada atajo es una tecla de control (`ctrl-a` … `ctrl-z`), una tecla con nombre (`tab`,
+# `enter`, `esc`) o un carácter suelto. Los atajos se guardan en $SUPERCODER_HOME/tui-keys,
+# una línea `acción byte` por atajo, para que el bucle los lea sin arrastrar estado; el
+# fichero se escribe al arrancar la TUI y `supercoder` avisa de los valores no válidos.
+
+import "io/fs.sal"
+import "salkit/fsx.sal"
+import "salkit/json.sal"
+import "salkit/strbuf.sal"
+import "src/config.sal"
+import "src/session.sal"
+import "src/util.sal"
+
+fn keys_file() -> String ! io, alloc
+    session_home() + "/tui-keys"
+
+fn keys_actions() -> String
+    "cancel eof clear_line delete_word paste_image"
+
+fn keys_actions_list() -> List[String] ! alloc
+    sk_split_char(&keys_actions(), 32)
+
+# Byte por defecto de cada acción (los atajos de toda la vida de la TUI).
+fn keys_default(action: &String) -> Int
+    if str_eq(action, "cancel") != 0
+        return 3
+    if str_eq(action, "eof") != 0
+        return 4
+    if str_eq(action, "clear_line") != 0
+        return 21
+    if str_eq(action, "delete_word") != 0
+        return 23
+    if str_eq(action, "paste_image") != 0
+        return 22
+    0
+
+# Byte de una tecla escrita en la configuración (-1 si no se reconoce).
+fn keys_parse(spec: &String) -> Int ! alloc
+    t = sk_lower(&sk_trim(spec))
+    if str_len(&t) == 0
+        return 0 - 1
+    if str_eq(&t, "tab") != 0
+        return 9
+    if str_eq(&t, "enter") != 0
+        return 13
+    if str_eq(&t, "esc") != 0
+        return 27
+    if str_eq(&t, "space") != 0
+        return 32
+    if str_len(&t) == 1
+        return str_char(&t, 0)
+    if str_len(&t) == 6
+        if str_eq(str_slice(&t, 0, 5), "ctrl-") != 0
+            c = str_char(&t, 5)
+            if c >= 97
+                if c <= 122
+                    return c - 96
+    if str_len(&t) == 5
+        if str_eq(str_slice(&t, 0, 4), "ctrl") != 0
+            c = str_char(&t, 4)
+            if c >= 97
+                if c <= 122
+                    return c - 96
+    0 - 1
+
+# Líneas de atajos que pide la configuración (siempre las cinco acciones, con los valores
+# por defecto para las que falten o no se reconozcan).
+fn keys_line_from_cfg(c: &Cfg) -> String ! alloc
+    d = cfg_doc(c)
+    n = json_get(&d, json_root(&d), &"keys")
+    out = ""
+    actions = keys_actions_list()
+    i = 0
+    while i < actions.len()
+        a = actions.get(i)
+        byte = keys_default(a)
+        if n >= 0
+            if json_is_object(&d, n) != 0
+                k = json_get(&d, n, a)
+                if k >= 0
+                    if json_is_string(&d, k) != 0
+                        parsed = keys_parse(&json_str(&d, k))
+                        if parsed >= 0
+                            byte = parsed
+        if i > 0
+            out = out + char_to_str(10)
+        out = out + a.dup() + " " + int_to_str(byte)
+        i = i + 1
+    out
+
+fn keys_save(c: &Cfg) -> Int ! io, alloc
+    _m = Path.new(session_home()).mkdir_p()
+    fsx_write(&keys_file(), &(keys_line_from_cfg(c) + char_to_str(10)))
+
+fn keys_line_read() -> String ! io, alloc
+    path = keys_file()
+    if fsx_is_file(&path) == 0
+        return ""
+    sk_trim(&fsx_read_text(&path))
+
+# Byte asignado a `action` (el de por defecto si el fichero no lo trae).
+fn keys_byte(action: &String) -> Int ! io, alloc
+    raw = keys_line_read()
+    if str_len(&raw) > 0
+        lines = sk_split_char(&raw, 10)
+        i = 0
+        while i < lines.len()
+            f = sk_split_char(lines.get(i), 32)
+            if f.len() >= 2
+                if str_eq(f.get(0), action) != 0
+                    v = sk_parse_int(f.get(1))
+                    if v > 0
+                        return v
+            i = i + 1
+    keys_default(action)
+
+fn keys_is(action: &String, c: Int) -> Int ! io, alloc
+    if c == keys_byte(action)
+        1
+    else
+        0

@@ -1,0 +1,168 @@
+# Temas de la TUI: paleta de 256 colores, sin depender del esquema del terminal.
+#
+#   "theme": "default" | "light" | "solarized" | "mono"
+#   "theme": { "accent": 81, "ok": 114, "info": 75, "warn": 221, "err": 203, "dim": 245 }
+#
+# Los tonos son índices de la paleta de 256 colores (0 desactiva el color de esa ranura;
+# `mono` deja todas a 0 y la TUI conserva solo la negrita). La paleta se guarda en
+# $SUPERCODER_HOME/tui-theme, una línea con los seis índices en el orden de `theme_slots()`:
+# así las funciones de dibujo la leen sin arrastrar estado por todo el bucle y `/theme` puede
+# cambiarla en caliente. El fichero se escribe al arrancar la TUI desde la configuración.
+
+import "io/fs.sal"
+import "salkit/json.sal"
+import "salkit/fsx.sal"
+import "salkit/strbuf.sal"
+import "src/config.sal"
+import "src/session.sal"
+import "src/util.sal"
+
+fn theme_file() -> String ! io, alloc
+    session_home() + "/tui-theme"
+
+# RANURAS: accent ok info warn err dim.
+fn theme_slots() -> String
+    "accent ok info warn err dim"
+
+fn theme_slots_list() -> List[String] ! alloc
+    sk_split_char(&theme_slots(), 32)
+
+fn theme_preset(name: &String) -> String
+    if str_eq(name, "light") != 0
+        return "25 28 31 130 160 244"
+    if str_eq(name, "solarized") != 0
+        return "37 64 33 136 160 245"
+    if str_eq(name, "mono") != 0
+        return "0 0 0 0 0 0"
+    "80 114 81 210 221 90"
+
+fn theme_preset_names() -> String
+    "default light solarized mono"
+
+# Índice de la ranura `name` en la línea, o -1.
+fn theme_slot_index(name: &String) -> Int ! alloc
+    slots = theme_slots_list()
+    i = 0
+    while i < slots.len()
+        if str_eq(slots.get(i), name) != 0
+            return i
+        i = i + 1
+    -1
+
+# Número de la ranura `i` de una línea de paleta (0 si falta o no es un número).
+fn theme_num(line: &String, i: Int) -> Int ! alloc
+    parts = sk_split_char(line, 32)
+    if i < 0
+        return 0
+    if i >= parts.len()
+        return 0
+    v = sk_parse_int(parts.get(i))
+    if v < 0
+        return 0
+    if v > 255
+        return 255
+    v
+
+# Secuencia ANSI de la ranura `name` según la línea de paleta ("" si está desactivada).
+fn theme_code(line: &String, name: &String) -> String ! alloc
+    n = theme_num(line, theme_slot_index(name))
+    if n <= 0
+        return ""
+    char_to_str(27) + "[38;5;" + int_to_str(n) + "m"
+
+# Línea de paleta que pide la configuración; "theme" puede ser un preset o un objeto.
+fn theme_line_from_cfg(c: &Cfg) -> String ! alloc
+    d = cfg_doc(c)
+    n = json_get(&d, json_root(&d), &"theme")
+    if n < 0
+        return theme_preset(&"default")
+    if json_is_string(&d, n) != 0
+        return theme_preset(&json_get_str(&d, json_root(&d), &"theme"))
+    if json_is_object(&d, n) == 0
+        return theme_preset(&"default")
+    base = theme_preset(&"default")
+    out = ""
+    slots = theme_slots_list()
+    i = 0
+    while i < slots.len()
+        v = theme_num(&base, i)
+        k = json_get(&d, n, slots.get(i))
+        if k >= 0
+            if json_is_number(&d, k) != 0
+                v = json_int(&d, k)
+                if v < 0
+                    v = 0
+                if v > 255
+                    v = 255
+        if i > 0
+            out = out + " "
+        out = out + int_to_str(v)
+        i = i + 1
+    out
+
+# Nombre del preset que corresponde a `line` ("custom" si no es ninguno).
+fn theme_name_of(line: &String) -> String ! alloc
+    names = sk_split_char(&theme_preset_names(), 32)
+    i = 0
+    while i < names.len()
+        n = names.get(i)
+        if str_eq(&theme_preset(n), line) != 0
+            return n.dup()
+        i = i + 1
+    "custom"
+
+# Escribe la paleta pedida por la configuración (la TUI lo hace al arrancar).
+fn theme_ensure_home() -> Int ! io, alloc
+    _m = Path.new(session_home()).mkdir_p()
+    0
+
+fn theme_save(c: &Cfg) -> Int ! io, alloc
+    line = theme_line_from_cfg(c)
+    _h = theme_ensure_home()
+    fsx_write(&theme_file(), &(line + char_to_str(10)))
+
+fn theme_save_line(line: &String) -> Int ! io, alloc
+    _h = theme_ensure_home()
+    fsx_write(&theme_file(), &(line + char_to_str(10)))
+
+fn theme_line_read() -> String ! io, alloc
+    path = theme_file()
+    if fsx_is_file(&path) == 0
+        return theme_preset(&"default")
+    raw = fsx_read_text(&path)
+    t = sk_trim(&raw)
+    if str_len(&t) == 0
+        return theme_preset(&"default")
+    t
+
+fn theme_current_name() -> String ! io, alloc
+    theme_name_of(&theme_line_read())
+
+# Texto de `/theme`: presets disponibles y el activo.
+fn theme_text() -> String ! io, alloc
+    line = theme_line_read()
+    out = "· tema: " + theme_name_of(&line) + " — presets: default, light, solarized, mono"
+    out = out + char_to_str(10) + "· usa /theme NOMBRE para cambiarlo o \"theme\" en la configuración"
+    out
+
+# Color de una ranura del tema activo (leído del disco; un fallo cae en el preset por defecto).
+fn theme_color(name: &String) -> String ! io, alloc
+    theme_code(&theme_line_read(), name)
+
+fn theme_accent() -> String ! io, alloc
+    theme_color(&"accent")
+
+fn theme_ok() -> String ! io, alloc
+    theme_color(&"ok")
+
+fn theme_info() -> String ! io, alloc
+    theme_color(&"info")
+
+fn theme_warn() -> String ! io, alloc
+    theme_color(&"warn")
+
+fn theme_err() -> String ! io, alloc
+    theme_color(&"err")
+
+fn theme_dim() -> String ! io, alloc
+    theme_color(&"dim")

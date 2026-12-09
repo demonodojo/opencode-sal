@@ -15,11 +15,14 @@ import "src/commands.sal"
 import "src/events.sal"
 import "src/gitflow.sal"
 import "src/init.sal"
+import "src/keys.sal"
 import "src/memory.sal"
+import "src/notify.sal"
 import "src/osc.sal"
 import "src/perm.sal"
 import "src/session.sal"
 import "src/skills.sal"
+import "src/theme.sal"
 import "src/util.sal"
 
 struct TuiSize
@@ -42,8 +45,10 @@ fn tui_ctrlc_hint() -> String ! alloc, io
 fn tui_esc(seq: &String) -> String ! alloc
     char_to_str(27) + seq
 
-fn tui_dim() -> String ! alloc
-    tui_esc(&"[90m")
+# Colores del tema activo: se leen de $SUPERCODER_HOME/tui-theme (ver src/theme.sal), de modo
+# que `/theme` cambia la paleta sin reiniciar y las funciones de dibujo no reciben estado.
+fn tui_dim() -> String ! io, alloc
+    theme_dim()
 
 fn tui_bold() -> String ! alloc
     tui_esc(&"[1m")
@@ -51,20 +56,20 @@ fn tui_bold() -> String ! alloc
 fn tui_reset() -> String ! alloc
     tui_esc(&"[0m")
 
-fn tui_cyan() -> String ! alloc
-    tui_esc(&"[38;5;80m")
+fn tui_cyan() -> String ! io, alloc
+    theme_accent()
 
-fn tui_green() -> String ! alloc
-    tui_esc(&"[38;5;114m")
+fn tui_green() -> String ! io, alloc
+    theme_ok()
 
-fn tui_blue() -> String ! alloc
-    tui_esc(&"[38;5;81m")
+fn tui_blue() -> String ! io, alloc
+    theme_info()
 
-fn tui_red() -> String ! alloc
-    tui_esc(&"[38;5;210m")
+fn tui_red() -> String ! io, alloc
+    theme_err()
 
-fn tui_yellow() -> String ! alloc
-    tui_esc(&"[38;5;221m")
+fn tui_yellow() -> String ! io, alloc
+    theme_warn()
 
 fn tui_cup(row: Int, col: Int) -> String ! alloc
     tui_esc(&("[" + int_to_str(row) + ";" + int_to_str(col) + "H"))
@@ -149,6 +154,7 @@ fn tui_commands() -> List[String] ! io, alloc
     _r = out.push("/editor".dup())
     _s = out.push("/btw".dup())
     _t = out.push("/summary".dup())
+    _u = out.push("/theme".dup())
     cs = commands_scan()
     ci = 0
     while ci < cs.len()
@@ -548,7 +554,7 @@ fn tui_usage_suffix(sid: &String) -> String ! io, alloc
     out
 
 # Barra superior: marca y modelo a la izquierda, desplazamiento del historial a la derecha.
-fn tui_header(model: &String, offset: Int, width: Int) -> String ! alloc
+fn tui_header(model: &String, offset: Int, width: Int) -> String ! io, alloc
     brand = "  " + tui_cyan() + tui_bold() + "◆ supercoder" + tui_reset() + "  "
     right = ""
     if offset > 0
@@ -557,12 +563,12 @@ fn tui_header(model: &String, offset: Int, width: Int) -> String ! alloc
     left = brand + tui_dim() + label + tui_reset()
     tui_split_row(&left, &right, width)
 
-fn tui_box_top(width: Int) -> String ! alloc
+fn tui_box_top(width: Int) -> String ! io, alloc
     tui_dim() + "╭" + tui_repeat(&"─", width - 2) + "╮" + tui_reset()
 
 # La ayuda se recorta dejando un espacio a cada lado para que el «…» no toque la esquina.
 # Durante un turno cambia por los atajos que sí valen mientras el hijo trabaja.
-fn tui_box_bottom(width: Int, busy: Int) -> String ! alloc
+fn tui_box_bottom(width: Int, busy: Int) -> String ! io, alloc
     label = "Ctrl-C cancela · Ctrl-V imagen · ↑↓ o PgUp/PgDn historial · /help ayuda · exit salir"
     if busy != 0
         label = "Ctrl-C cancela · escribe para encolar tu siguiente mensaje"
@@ -575,7 +581,7 @@ fn tui_box_bottom(width: Int, busy: Int) -> String ! alloc
 
 # Fila del compositor con el cursor en `cur`: con la línea vacía muestra una ayuda y, si el
 # texto no cabe, recorta por ambos lados para que el cursor siga a la vista.
-fn tui_input_line_at(line: &String, cur: Int, width: Int) -> String ! alloc
+fn tui_input_line_at(line: &String, cur: Int, width: Int) -> String ! io, alloc
     room = width - 6
     if room < 1
         room = 1
@@ -588,7 +594,7 @@ fn tui_input_line_at(line: &String, cur: Int, width: Int) -> String ! alloc
         pad = 0
     tui_dim() + "│" + tui_reset() + " " + tui_blue() + tui_bold() + "❯" + tui_reset() + " " + view.text + tui_spaces(pad) + " " + tui_dim() + "│" + tui_reset()
 
-fn tui_input_line(line: &String, width: Int) -> String ! alloc
+fn tui_input_line(line: &String, width: Int) -> String ! io, alloc
     tui_input_line_at(line, str_len(line), width)
 
 @arena
@@ -750,7 +756,7 @@ fn tui_wrap(s: &String, w: Int) -> List[String] ! alloc
     out
 
 # Fila ya coloreada: `first` distingue la primera fila (con el icono) de las continuaciones.
-fn tui_style_row(line: &String, chunk: &String, first: Int) -> String ! alloc
+fn tui_style_row(line: &String, chunk: &String, first: Int) -> String ! io, alloc
     if tui_starts(&line, &"?   ") != 0
         "      " + tui_dim() + chunk.dup() + tui_reset()
     elsif tui_starts(&line, &"? ") != 0
@@ -787,7 +793,7 @@ fn tui_style_row(line: &String, chunk: &String, first: Int) -> String ! alloc
 
 # Filas físicas ya pintadas de una línea del historial: envuelve por palabras y sangra la
 # continuación para que siga alineada bajo el texto, no bajo el borde izquierdo.
-fn tui_line_wrap(line: &String, width: Int) -> List[String] ! alloc
+fn tui_line_wrap(line: &String, width: Int) -> List[String] ! io, alloc
     out = List.new[String]()
     if str_len(line) == 0
         _z = sk_sl_push(&mut out, "")
@@ -817,10 +823,10 @@ fn tui_line_wrap(line: &String, width: Int) -> List[String] ! alloc
         i = i + 1
     out
 
-fn tui_line_rows(line: &String, width: Int) -> Int ! alloc
+fn tui_line_rows(line: &String, width: Int) -> Int ! io, alloc
     tui_line_wrap(line, width).len()
 
-fn tui_tail(s: &String, limit: Int, width: Int) -> String ! alloc
+fn tui_tail(s: &String, limit: Int, width: Int) -> String ! io, alloc
     view = s.dup()
     used = 0
     i = 0
@@ -844,7 +850,7 @@ fn tui_starts(s: &String, p: &String) -> Int ! alloc
         str_eq(str_slice(s, 0, n), p)
 
 # Todas las filas físicas del transcript, ya coloreadas y envueltas.
-fn tui_screen_rows(s: &String, width: Int) -> List[String] ! alloc
+fn tui_screen_rows(s: &String, width: Int) -> List[String] ! io, alloc
     out = List.new[String]()
     n = str_len(s)
     i = 0
@@ -878,13 +884,13 @@ fn tui_spinner(ms: Int) -> String ! alloc
     str_slice(&frames, start, start + 3)
 
 # Texto de la fila de espera: rueda, paso en curso (herramienta o estado) y segundos.
-fn tui_wait_text_step(ms: Int, step: &String) -> String ! alloc
+fn tui_wait_text_step(ms: Int, step: &String) -> String ! io, alloc
     label = "trabajando"
     if str_len(step) > 0
         label = tui_clip_plain(step, 32)
     tui_cyan() + tui_spinner(ms) + tui_reset() + " " + tui_dim() + label + " · " + int_to_str(tui_secs(ms)) + " s" + tui_reset()
 
-fn tui_wait_text(ms: Int) -> String ! alloc
+fn tui_wait_text(ms: Int) -> String ! io, alloc
     tui_wait_text_step(ms, &"")
 
 # Estado y diff de git para /diff.
@@ -897,9 +903,9 @@ fn tui_diff_text() -> String ! io, alloc
 # Ayuda que se añade al historial con /help.
 fn tui_help_text() -> String ! alloc
     sep = char_to_str(10)
-    "· atajos de la línea:" + sep + "·   Intro envía · ←→ mueven el cursor · Inicio/Fin (Ctrl-A/Ctrl-E)" + sep + "·   en las preguntas, un clic elige la opción" + sep + "·   el texto del terminal se puede seleccionar fuera de las preguntas" + sep + "·   Supr borra · Ctrl-W la palabra anterior · Ctrl-U hasta el inicio · Ctrl-K hasta el final" + sep + "·   ↑↓ recorren los mensajes enviados · PgUp/PgDn desplazan el historial" + sep +         "·   Tab completa el comando que escribes (/he → /help)" + sep + "·   Ctrl-V pega una imagen · escribe su ruta y pulsa Intro para adjuntarla" + sep + "· comandos:" + sep + "·   /models lista los modelos · /model ID cambia de modelo · /skills lista los skills · /memory la memoria de usuario · /help esta ayuda · exit sale" + sep + "·   /compact resume el historial · /init crea AGENTS.md · /new empieza una sesión · /sessions cambia de sesión · /undo y /redo revierten o restauran un turno" + sep + "·   escribe /NOMBRE para invocar un skill de .agents/skills, .claude/skills…" + sep + "·   /comandos lista los comandos propios de .agents/commands, .claude/commands…; /NOMBRE [args] los ejecuta (Tab los completa)" + sep + "·   /diff muestra el estado y el diff de git · /review lo revisa con el agente plan · /mode [read-only|ask|auto|full] cambia los permisos de la sesión" + sep + "·   /editor [texto] redacta el mensaje en $EDITOR y lo envía al cerrar" + sep + "·   /btw PREGUNTA responde sin contexto ni historial · /summary resume la sesión de forma estructurada"
+    "· atajos de la línea:" + sep + "·   Intro envía · ←→ mueven el cursor · Inicio/Fin (Ctrl-A/Ctrl-E)" + sep + "·   en las preguntas, un clic elige la opción" + sep + "·   el texto del terminal se puede seleccionar fuera de las preguntas" + sep + "·   Supr borra · Ctrl-W la palabra anterior · Ctrl-U hasta el inicio · Ctrl-K hasta el final" + sep + "·   ↑↓ recorren los mensajes enviados · PgUp/PgDn desplazan el historial" + sep +         "·   Tab completa el comando que escribes (/he → /help)" + sep + "·   Ctrl-V pega una imagen · escribe su ruta y pulsa Intro para adjuntarla" + sep + "· comandos:" + sep + "·   /models lista los modelos · /model ID cambia de modelo · /skills lista los skills · /memory la memoria de usuario · /help esta ayuda · exit sale" + sep + "·   /compact resume el historial · /init crea AGENTS.md · /new empieza una sesión · /sessions cambia de sesión · /undo y /redo revierten o restauran un turno" + sep + "·   escribe /NOMBRE para invocar un skill de .agents/skills, .claude/skills…" + sep + "·   /comandos lista los comandos propios de .agents/commands, .claude/commands…; /NOMBRE [args] los ejecuta (Tab los completa)" + sep + "·   /diff muestra el estado y el diff de git · /review lo revisa con el agente plan · /mode [read-only|ask|auto|full] cambia los permisos de la sesión" + sep + "·   /editor [texto] redacta el mensaje en $EDITOR y lo envía al cerrar" + sep + "·   /btw PREGUNTA responde sin contexto ni historial · /summary resume la sesión de forma estructurada" + sep + "·   /theme [default|light|solarized|mono] cambia la paleta; \"keys\" y \"notify\" en la configuración cambian los atajos y los avisos"
 
-fn tui_wait_row(text: &String, width: Int) -> String ! alloc
+fn tui_wait_row(text: &String, width: Int) -> String ! io, alloc
     tui_split_row(&("  " + text), &(tui_dim() + "Ctrl-C cancela" + tui_reset()), width)
 
 # Construye el fotograma completo antes de escribirlo, sin borrar primero la pantalla.
@@ -938,7 +944,7 @@ fn tui_frame(transcript: &String, status: &String, model: &String, offset: Int, 
     out + tui_cup(top + 1, 5) + tui_esc(&"[?25h")
 
 # Omite del final las líneas anteriores al desplazamiento solicitado.
-fn tui_history_end(s: &String, offset: Int) -> String ! alloc
+fn tui_history_end(s: &String, offset: Int) -> String ! io, alloc
     count = tui_count(s)
     keep = count - offset
     if keep <= 0
@@ -1188,11 +1194,11 @@ fn tui_typeahead_add(pending: &String, key: &String) -> String ! io, alloc
         return tui_drop_last(pending)
     if c == 127
         return tui_drop_last(pending)
-    if c == 21
+    if keys_is(&"clear_line", c) != 0
         return ""
-    if c == 23
+    if keys_is(&"delete_word", c) != 0
         return str_slice(pending, 0, tui_drop_word_go(pending, str_len(pending), 1))
-    if c == 22
+    if keys_is(&"paste_image", c) != 0
         return pending.dup()
     if c < 32
         if c != 10
@@ -1355,9 +1361,9 @@ fn tui_read_line_at(sid: &String, acc: &String, cur: Int, row: Int, raw: Int, mo
             tui_enter_line(&sid, acc, current_row, raw, model, offset, images, allow_image, vision_ok)
         elsif c == 13
             tui_enter_line(&sid, acc, current_row, raw, model, offset, images, allow_image, vision_ok)
-        elsif c == 3
+        elsif keys_is(&"cancel", c) != 0
             tui_ctrlc_marker()
-        elsif c == 4
+        elsif keys_is(&"eof", c) != 0
             if str_len(acc) <= 0
                 tui_eof_marker()
             else
@@ -1389,15 +1395,15 @@ fn tui_read_line_at(sid: &String, acc: &String, cur: Int, row: Int, raw: Int, mo
             nacc = str_slice(acc, 0, cur)
             _p = tui_input_echo(current_row, &nacc, cur, raw)
             tui_read_line_at(&sid, &nacc, cur, current_row, raw, model, offset, images, allow_image, vision_ok)
-        elsif c == 21
-            # Ctrl-U: borra desde el inicio hasta el cursor.
+        elsif keys_is(&"clear_line", c) != 0
+            # Ctrl-U por defecto: borra desde el inicio hasta el cursor.
             removed = tui_image_count_range(acc, 0, cur)
             _d = tui_drop_images(images, removed)
             nacc = str_slice(acc, cur, str_len(acc))
             _p = tui_input_echo(current_row, &nacc, 0, raw)
             tui_read_line_at(&sid, &nacc, 0, current_row, raw, model, offset, images, allow_image, vision_ok)
-        elsif c == 23
-            # Ctrl-W: borra la palabra anterior al cursor.
+        elsif keys_is(&"delete_word", c) != 0
+            # Ctrl-W por defecto: borra la palabra anterior al cursor.
             start = tui_drop_word_go(acc, cur, 1)
             if start > cur
                 start = cur
@@ -1406,7 +1412,7 @@ fn tui_read_line_at(sid: &String, acc: &String, cur: Int, row: Int, raw: Int, mo
             nacc = tui_cut(acc, start, cur)
             _p = tui_input_echo(current_row, &nacc, start, raw)
             tui_read_line_at(&sid, &nacc, start, current_row, raw, model, offset, images, allow_image, vision_ok)
-        elsif c == 22
+        elsif keys_is(&"paste_image", c) != 0
             if allow_image != 0
                 capture = clipboard_capture()
                 if str_len(capture.path) > 0
@@ -1984,6 +1990,9 @@ fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, imag
     else
         if code != 0
             _eo = ev_tui_log_add(&sid, &("error: " + bin + " terminó con código " + int_to_str(code)))
+            _n = notify_send(&("error: " + bin + " terminó con código " + int_to_str(code)))
+        else
+            _n2 = notify_send(&("turno terminado · " + model.dup()))
         0
 
 fn tui_models_text(model: &String) -> String ! io, alloc
@@ -2014,7 +2023,7 @@ fn tui_bg_flush(sid: &String) -> Int ! io, alloc
     if str_len(&txt) == 0
         return 0
     _a = ev_tui_log_add(sid, &txt)
-    _b = Fd.new(2).write_str(&char_to_str(7))
+    _b = notify_send(&("tarea en segundo plano terminada · sesión " + sid))
     1
 
 # Id de sesión temporal (consulta lateral, resumen): no se reutiliza ni queda tras la consulta.
@@ -2363,6 +2372,26 @@ fn tui_loop_go(sid_in: &String, turn: Int, model: String, rw: Int, armed: Int, v
             _m = ev_tui_log_add(&sid, &tui_models_text(&current_model))
             _d = tui_draw_session(&sid, &current_model)
             current_armed = 0
+        elsif str_eq(command_line, "/theme") != 0
+            _th = ev_tui_log_add(&sid, &theme_text())
+            _d = tui_draw_session(&sid, &current_model)
+            current_armed = 0
+        elsif tui_starts(&command_line, &"/theme ") != 0
+            want = sk_lower(&sk_trim(&str_slice(&command_line, 7, str_len(&command_line))))
+            names = sk_split_char(&theme_preset_names(), 32)
+            found = 0
+            ti = 0
+            while ti < names.len()
+                if str_eq(names.get(ti), &want) != 0
+                    found = 1
+                ti = ti + 1
+            if found == 0
+                _tb = ev_tui_log_add(&sid, &("· tema desconocido; usa " + theme_preset_names()))
+            else
+                _ts = theme_save_line(&theme_preset(&want))
+                _tk = ev_tui_log_add(&sid, &("· tema: " + want))
+            _d = tui_draw_session(&sid, &current_model)
+            current_armed = 0
         elsif str_eq(command_line, "/skills") != 0
             _s = ev_tui_log_add(&sid, &tui_skills_text())
             _d = tui_draw_session(&sid, &current_model)
@@ -2512,6 +2541,8 @@ fn tui_loop(start_sid: &String) -> Int ! io, alloc
     rw = tui_tty_on()
     _o = osc_idle_tty()
     cf = cfg_load()
+    _th = theme_save(&cf)
+    _ky = keys_save(&cf)
     model = catalog_model_for(&cf, &"")
     vision = tui_vision_ok(&model)
     tui_loop_go(&sid, turns, model, rw, 0, vision, &"")

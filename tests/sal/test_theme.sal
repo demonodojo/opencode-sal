@@ -1,0 +1,54 @@
+import "../../src/theme.sal"
+import "../../src/keys.sal"
+import "../../src/notify.sal"
+import "support/assert.sal"
+
+fn main() -> Int ! io, alloc
+    f = 0
+    nl = char_to_str(10)
+    dflt = theme_preset(&"default")
+    mono = theme_preset(&"mono")
+    light = theme_preset(&"light")
+    f = f + ck_str(&dflt, &"80 114 81 210 221 90", 400)
+    f = f + ck_str(&mono, &"0 0 0 0 0 0", 401)
+    f = f + ck_str(&theme_preset(&"noexiste"), &dflt, 402)
+    f = f + ck_int(theme_slot_index(&"warn"), 3, 403)
+    f = f + ck_int(theme_slot_index(&"nope"), 0 - 1, 404)
+    accent = theme_code(&dflt, &"accent")
+    esc = char_to_str(27) + "[38;5;80m"
+    f = f + ck_str(&accent, &esc, 405)
+    f = f + ck_str(&theme_code(&mono, &"accent"), &"", 406)
+    f = f + ck_str(&theme_name_of(&light), &"light", 407)
+    f = f + ck_str(&theme_name_of(&"1 2 3 4 5 6"), &"custom", 408)
+
+    c0 = Cfg("{}")
+    l0 = theme_line_from_cfg(&c0)
+    f = f + ck_str(&l0, &dflt, 409)
+    c1 = Cfg("{\"theme\":\"solarized\"}")
+    l1 = theme_line_from_cfg(&c1)
+    sol = theme_preset(&"solarized")
+    f = f + ck_str(&l1, &sol, 410)
+    c2 = Cfg("{\"theme\":{\"accent\":200,\"dim\":0}}")
+    l2 = theme_line_from_cfg(&c2)
+    f = f + ck_str(&l2, &"200 114 81 210 221 0", 411)
+    c3 = Cfg("{\"theme\":{\"accent\":\"azul\"}}")
+    l3 = theme_line_from_cfg(&c3)
+    f = f + ck_str(&l3, &dflt, 412)
+
+    f = f + ck_int(keys_parse(&"ctrl-c"), 3, 413)
+    f = f + ck_int(keys_parse(&"CTRL-X"), 24, 414)
+    f = f + ck_int(keys_parse(&"tab"), 9, 415)
+    f = f + ck_int(keys_parse(&"j"), 106, 416)
+    f = f + ck_int(keys_parse(&"nope"), 0 - 1, 417)
+    f = f + ck_int(keys_default(&"delete_word"), 23, 418)
+    k0 = Cfg("{}")
+    want = "cancel 3" + nl + "eof 4" + nl + "clear_line 21" + nl + "delete_word 23" + nl + "paste_image 22"
+    kl0 = keys_line_from_cfg(&k0)
+    f = f + ck_str(&kl0, &want, 419)
+    k1 = Cfg("{\"keys\":{\"cancel\":\"ctrl-x\",\"clear_line\":\"bogus\"}}")
+    kl1 = keys_line_from_cfg(&k1)
+    f = f + ck_contains(&kl1, &"cancel 24", 420)
+    f = f + ck_contains(&kl1, &"clear_line 21", 421)
+    nt = notify_text(&("fin" + nl + "del turno"))
+    f = f + ck_str(&nt, &"fin del turno", 422)
+    f

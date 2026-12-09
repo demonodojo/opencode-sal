@@ -45,10 +45,10 @@ Ya cubierto y no requiere trabajo:
 - [ ] **C1. Sesiones paralelas y worktrees.**
 - [ ] **C2. Servidor + SDK** (`serve`, `attach`, protocolo de eventos).
 - [ ] **C3. Export/import de sesión.**
-- [ ] **C4. Catálogo de modelos** al estilo models.dev.
+- [x] **C4. Catálogo de modelos** al estilo models.dev.
 - [ ] **C5. Plugins** (o consumidor de eventos externo como sustituto realista).
 - [ ] **C6. Detección de bucles** (`doom_loop`) al repetir la misma llamada.
-- [ ] **C7. Temas, keybindings y notificaciones.**
+- [x] **C7. Temas, keybindings y notificaciones.**
 - [x] **C8. `/btw`** (pregunta lateral) y resumen estructurado con referencias a ficheros.
 
 ---
@@ -103,7 +103,7 @@ contra servidor local; PTY de `/review`.
 - [x] **4.3 Subagentes en background** (M) con notificación al terminar.
 - [x] **4.4 Catálogo de modelos** (M). JSON remoto cacheado, aliases y precios. → nuevo `src/catalog.sal`, `src/main.sal`, `src/tui.sal`.
 - [ ] **4.5 Consumidor de eventos externo** (M) como sustituto realista de plugins.
-- [ ] **4.6 Temas, keybindings y notificaciones** (S).
+- [x] **4.6 Temas, keybindings y notificaciones** (S). Presets y tonos en `"theme"`, atajos en `"keys"` y avisos en `"notify"`; `/theme` cambia la paleta en caliente. → nuevos `src/theme.sal`, `src/keys.sal` y `src/notify.sal`.
 - [x] **4.7 `/btw` y resumen estructurado** (S).
 
 ---
@@ -156,6 +156,9 @@ contra servidor local; PTY de `/review`.
 - 4.4: `"catalog": { "url": "https://models.dev/api.json", "ttl_hours": 24 }` acepta el formato de [models.dev](https://models.dev) (`proveedor → models → modelo`, con `cost.input/output` y `limit.context`) y uno plano (`modelo → { cost, context, aliases }`); los precios son USD por millón de tokens. `supercoder models [--refresh]` y `/models` listan configurados y catálogo, y `--model` resuelve primero `"aliases"` de la configuración y después los `aliases` del catálogo cacheado (sin descargar en mitad de un turno).
 - La descarga usa `curl` con 8 s de espera (la TUI, 2,5 s) y se guarda en `$SUPERCODER_HOME/models-cache.json`, cuya primera línea lleva marca de tiempo y URL; sin red se muestra la copia anterior con un aviso. El catálogo solo se descarga al listar o al refrescar, nunca al arrancar.
 - Pruebas: `tests/sal/test_catalog.sal` (ambos formatos, precios, contexto y alias) y `tests/test_catalog.py` (descarga única, caché sin servidor, refresco fallido y alias aplicado al modelo enviado).
+- 4.6: la paleta se guarda en `$SUPERCODER_HOME/tui-theme` (seis índices de 256 colores: accent, ok, info, warn, err, dim) y los atajos en `$SUPERCODER_HOME/tui-keys` (una línea `acción byte`); ambos ficheros se escriben al arrancar la TUI desde la configuración, y las funciones de dibujo y el compositor los leen de disco. Así `/theme` y los atajos cambian sin arrastrar estado por el bucle ni reiniciar. Un tono a `0` desactiva ese color (`mono` deja solo la negrita) y un atajo no válido vuelve al de por defecto.
+- Los avisos (`bell`, `osc` con `OSC 9`, `command` con `sh -c` y el texto en `$1`) se envían por stderr al terminar un turno (o con error) y al terminar una tarea en segundo plano; sin `"notify"` se mantiene la campana.
+- Pruebas: `tests/sal/test_theme.sal` (presets, tonos, parseo de `theme`/`keys`, texto de aviso) y `tests/test_tui_theme.py` (ficheros generados, `/theme`, Ctrl-X como cancelar y `OSC 9` al acabar el turno).
 
 ## Orden recomendado
 
