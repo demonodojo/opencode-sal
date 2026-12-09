@@ -1,0 +1,203 @@
+# Subagentes en segundo plano: la herramienta `task` con `background: true` lanza
+# `supercoder run` desacoplado del proceso del turno y sigue mientras el agente principal
+# termina. Cada tarea vive en `sessions/<id>/bg/`:
+#
+#   <tarea>.json  metadatos (tipo, descripción, prompt, inicio)
+#   <tarea>.sh    lanzador: ejecuta el hijo y guarda su código de salida
+#   <tarea>.raw   eventos JSON del hijo
+#   <tarea>.err   stderr del hijo
+#   <tarea>.code  código de salida (su existencia marca el final)
+#   <tarea>.seen  la TUI ya la anunció
+#   <tarea>.given el siguiente turno ya la contó al modelo
+#
+# El hijo corre sin cliente: las peticiones de permiso se deniegan (como con `--yes` ausente).
+
+import "io/io.sal"
+import "salkit/fsx.sal"
+import "salkit/json.sal"
+import "salkit/strbuf.sal"
+import "src/agent/child.sal"
+import "src/session.sal"
+import "src/util.sal"
+
+fn bg_dir(sid: &String) -> String ! io, alloc
+    session_dir(sid) + "/bg"
+
+fn bg_path(sid: &String, id: &String, ext: &String) -> String ! io, alloc
+    bg_dir(sid) + "/" + id + "." + ext
+
+# Identificador de la tarea; único aunque dos turnos usen el mismo call_id.
+fn bg_new_id(call_id: &String) -> String ! io, alloc
+    "bg-" + int_to_str(now_ms()) + "-" + call_id
+
+fn bg_save_meta(sid: &String, id: &String, kind: &String, desc: &String, prompt: &String) -> Int ! io, alloc
+    j = jb_obj(&(jb_kv(&"id", &json_quote(id)) + "," + jb_kv(&"kind", &json_quote(kind)) + "," + jb_kv(&"description", &json_quote(desc)) + "," + jb_kv(&"prompt", &json_quote(prompt)) + "," + jb_kv(&"started", &int_to_str(now_ms()))))
+    fsx_write(&bg_path(sid, id, &"json"), &j)
+
+fn bg_meta(sid: &String, id: &String, key: &String) -> String ! io, alloc
+    raw = fsx_read_text(&bg_path(sid, id, &"json"))
+    d = json_parse(&raw)
+    if json_ok(&d) == 0
+        return ""
+    json_get_str(&d, json_root(&d), key)
+
+# 1 si la tarea terminó (el lanzador ya escribió el código de salida).
+fn bg_finished(sid: &String, id: &String) -> Int ! io, alloc
+    if fsx_is_file(&bg_path(sid, id, &"code")) != 0
+        return 1
+    0
+
+# Código de salida, o -1 si todavía no ha terminado.
+fn bg_exit_code(sid: &String, id: &String) -> Int ! io, alloc
+    p = bg_path(sid, id, &"code")
+    if fsx_is_file(&p) == 0
+        return 0 - 1
+    sk_parse_int(&sk_trim(&fsx_read_text(&p)))
+
+fn bg_marked(sid: &String, id: &String, tag: &String) -> Int ! io, alloc
+    if fsx_is_file(&bg_path(sid, id, tag)) != 0
+        return 1
+    0
+
+fn bg_mark(sid: &String, id: &String, tag: &String) -> Int ! io, alloc
+    fsx_write(&bg_path(sid, id, tag), &"1")
+
+# Identificadores de las tareas terminadas, en orden de directorio.
+fn bg_done_ids(sid: &String) -> List[String] ! io, alloc
+    names = fsx_list_dir(&bg_dir(sid))
+    out = sk_sl_new()
+    i = 0
+    while i < sk_sl_len(&names)
+        nm = sk_sl_get(&names, i)
+        if sk_ends_with(&nm, &".code") != 0
+            x = sk_sl_push(&mut out, str_slice(&nm, 0, str_len(&nm) - 5))
+        i = i + 1
+    out
+
+# Último texto del hijo (o su último error), recortado a `max`.
+fn bg_result(sid: &String, id: &String, max: Int) -> String ! io, alloc
+    raw = fsx_read_text_max(&bg_path(sid, id, &"raw"), 524288)
+    lines = sk_split_lines(&raw)
+    text = ""
+    err = ""
+    i = 0
+    while i < sk_sl_len(&lines)
+        ln = sk_sl_get(&lines, i)
+        if str_len(sk_trim(&ln)) > 0
+            d = json_parse(&ln)
+            if json_ok(&d) != 0
+                r = json_root(&d)
+                t = json_get_str(&d, r, &"type")
+                if str_eq(&t, "text") != 0
+                    n = json_path(&d, r, &"part.text")
+                    if n >= 0
+                        text = json_str(&d, n).dup()
+                elsif str_eq(&t, "error") != 0
+                    n = json_path(&d, r, &"error.data.message")
+                    if n >= 0
+                        err = json_str(&d, n).dup()
+        i = i + 1
+    out = ""
+    if str_len(&text) > 0
+        out = text
+    elsif str_len(&err) > 0
+        out = "error: " + err
+    if str_len(&out) > max
+        out = sk_truncate_middle(&out, max)
+    out
+
+# Anuncio para el usuario: estado de la tarea y su informe.
+fn bg_notice(sid: &String, id: &String, max: Int) -> String ! io, alloc
+    nl = char_to_str(10)
+    kind = bg_meta(sid, id, &"kind")
+    desc = bg_meta(sid, id, &"description")
+    code = bg_exit_code(sid, id)
+    head = "· tarea en segundo plano '" + kind + "'"
+    if str_len(&desc) > 0
+        head = head + " (" + desc + ")"
+    if code == 0
+        head = head + " terminada"
+    else
+        head = head + " terminada con código " + int_to_str(code)
+    res = bg_result(sid, id, max)
+    if str_len(&res) > 0
+        return head + nl + res
+    head
+
+# Anuncios pendientes para la pantalla ("", si no hay ninguno). Marca cada uno como visto.
+fn bg_new_notices(sid: &String, max: Int) -> String ! io, alloc
+    ids = bg_done_ids(sid)
+    nl = char_to_str(10)
+    out = ""
+    i = 0
+    while i < sk_sl_len(&ids)
+        id = sk_sl_get(&ids, i)
+        if bg_marked(sid, &id, &"seen") == 0
+            out = out + bg_notice(sid, &id, max) + nl
+            x = bg_mark(sid, &id, &"seen")
+        i = i + 1
+    out
+
+# Informes terminados que el modelo todavía no conoce ("", si no hay ninguno).
+# Se marcan al devolverlos: el siguiente turno los incluye una sola vez.
+fn bg_take_notice(sid: &String) -> String ! io, alloc
+    ids = bg_done_ids(sid)
+    nl = char_to_str(10)
+    out = ""
+    i = 0
+    while i < sk_sl_len(&ids)
+        id = sk_sl_get(&ids, i)
+        if bg_marked(sid, &id, &"given") == 0
+            kind = bg_meta(sid, &id, &"kind")
+            res = bg_result(sid, &id, 2000)
+            code = bg_exit_code(sid, &id)
+            head = "- " + kind + " (" + id + ")"
+            if code != 0
+                head = head + ", exit code " + int_to_str(code)
+            if str_len(&res) > 0
+                out = out + head + ":" + nl + res + nl
+            else
+                out = out + head + ": no output" + nl
+            x = bg_mark(sid, &id, &"given")
+        i = i + 1
+    if str_len(&out) == 0
+        return ""
+    if str_len(&out) > 6000
+        out = sk_truncate_middle(&out, 6000)
+    "Background tasks that finished since the last turn:" + nl + out
+
+# 1 si hay `setsid`: el hijo queda en su propia sesión y no recibe las señales del terminal.
+fn bg_have_setsid() -> Int ! io, alloc
+    if fsx_is_file(&"/usr/bin/setsid") != 0
+        return 1
+    if fsx_is_file(&"/bin/setsid") != 0
+        return 1
+    0
+
+# Lanza `bin` con `args` desacoplado; el lanzador guarda la salida y el código. 0 si arrancó.
+fn bg_launch(sid: &String, id: &String, bin: &String, args: &List[String]) -> Int ! io, alloc
+    script = bg_path(sid, id, &"sh")
+    nl = char_to_str(10)
+    cmd = session_sh_quote(bin)
+    i = 0
+    while i < sk_sl_len(args)
+        cmd = cmd + " " + session_sh_quote(sk_sl_get(args, i))
+        i = i + 1
+    body = "#!/bin/sh" + nl + cmd + " > " + session_sh_quote(&bg_path(sid, id, &"raw")) + " 2> " + session_sh_quote(&bg_path(sid, id, &"err")) + nl + "echo $? > " + session_sh_quote(&bg_path(sid, id, &"code")) + nl
+    w = fsx_write(&script, &body)
+    if w != 0
+        return 0 - 1
+    q = session_sh_quote(&script)
+    launch = "sh " + q + " >/dev/null 2>&1 </dev/null &"
+    if bg_have_setsid() != 0
+        launch = "setsid sh " + q + " >/dev/null 2>&1 </dev/null &"
+    la = sk_sl_new()
+    x = sk_sl_push(&mut la, "-c")
+    x = sk_sl_push(&mut la, launch)
+    h = child_start(&"/bin/sh", &la)
+    if h < 0
+        return 0 - 1
+    c = child_finish(h)
+    if c != 0
+        return 0 - 1
+    0

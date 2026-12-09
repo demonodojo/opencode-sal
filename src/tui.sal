@@ -7,6 +7,8 @@ import "salkit/json.sal"
 import "salkit/strbuf.sal"
 import "src/agent/child.sal"
 import "src/agent/vision.sal"
+import "src/background.sal"
+import "src/catalog.sal"
 import "src/config.sal"
 import "src/clipboard.sal"
 import "src/commands.sal"
@@ -1334,6 +1336,13 @@ fn tui_read_line_at(sid: &String, acc: &String, cur: Int, row: Int, raw: Int, mo
                     current_row = tui_draw_at(&sid, &"", model, &"", offset, &"")
                 _echo = tui_input_echo(current_row, acc, cur, raw)
             old_width = width
+            # Sin teclas: si una tarea en segundo plano ha terminado, se anuncia aquí.
+            if tui_bg_flush(&sid) != 0
+                if tui_log_is_empty(&sid) != 0
+                    current_row = tui_draw_home(model)
+                else
+                    current_row = tui_draw_at(&sid, &"", model, &"", offset, &"")
+                _echo = tui_input_echo(current_row, acc, cur, raw)
             n = Fd.new(0).read_timeout(bytes_ptr(buf), 1, 500)
     if n <= 0
         if str_len(acc) <= 0
@@ -1879,9 +1888,14 @@ fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, imag
         # Espera corta: si el hijo calla, repintamos el estado para que se vea que sigue en marcha.
         raw = child_read_line_idle(h, 700)
         if str_eq(raw, "") != 0
+            bgnew = tui_bg_flush(&sid)
             secs = tui_secs(now_ms() - t0)
             if secs == seen
-                0
+                if bgnew != 0
+                    last_draw_ms = now_ms()
+                    tui_draw_stream(&sid, &tui_wait_text_step(now_ms() - t0, &step), &model, &ev_think_style(&stream_text), &pending)
+                else
+                    0
             else
                 seen = secs
                 last_draw_ms = now_ms()
@@ -1974,20 +1988,8 @@ fn tui_turn(sid: &String, line: String, cont: Int, model: &String, rw: Int, imag
 
 fn tui_models_text(model: &String) -> String ! io, alloc
     cf = cfg_load()
-    d = cfg_doc(&cf)
-    models = json_get(&d, json_root(&d), &"models")
-    if models < 0
-        return "· configura `models` en supercoder.json; también puedes usar /model ID"
-    out = "· modelos disponibles:"
-    child = json_first(&d, models)
-    while child >= 0
-        key = json_key(&d, child)
-        mark = "  "
-        if str_eq(key, model) != 0
-            mark = "* "
-        out = out + char_to_str(10) + "· " + mark + key
-        child = json_next(&d, child)
-    out
+    # La TUI no debe quedarse colgada: si la descarga tarda, se usa la copia en caché.
+    catalog_models_text(&cf, model, 0, 2500)
 
 # Skills que ve el modelo, con su descripción y cómo invocarlos desde la TUI.
 fn tui_skills_text() -> String ! io, alloc
@@ -2004,6 +2006,16 @@ fn tui_skills_text() -> String ! io, alloc
         out = out + char_to_str(10) + "· " + skill_entry_name(&e) + mark + " — " + tui_clip_plain(&skill_entry_desc(&e), 48)
         i = i + 1
     out
+
+# Aviso de las tareas en segundo plano terminadas: entra en el historial de pantalla y suena
+# la campana. Devuelve 1 si añadió algo (hay que repintar).
+fn tui_bg_flush(sid: &String) -> Int ! io, alloc
+    txt = bg_new_notices(sid, 800)
+    if str_len(&txt) == 0
+        return 0
+    _a = ev_tui_log_add(sid, &txt)
+    _b = Fd.new(2).write_str(&char_to_str(7))
+    1
 
 # Id de sesión temporal (consulta lateral, resumen): no se reutiliza ni queda tras la consulta.
 fn tui_temp_sid(sid: &String, tag: &String) -> String ! io, alloc
@@ -2446,7 +2458,12 @@ fn tui_loop_go(sid_in: &String, turn: Int, model: String, rw: Int, armed: Int, v
             _d = tui_draw_session(&sid, &current_model)
         elsif tui_starts(&command_line, &"/model ") != 0
             selected = tui_model_arg(&line)
-            if str_len(selected) <= 0
+            if str_len(&selected) > 0
+                cfm = cfg_load()
+                aliased = catalog_alias(&cfm, &selected)
+                if str_len(&aliased) > 0
+                    selected = aliased
+            if str_len(&selected) <= 0
                 _m = ev_tui_log_add(&sid, &tui_models_text(&current_model))
                 _d = tui_draw_session(&sid, &current_model)
             else
@@ -2495,6 +2512,6 @@ fn tui_loop(start_sid: &String) -> Int ! io, alloc
     rw = tui_tty_on()
     _o = osc_idle_tty()
     cf = cfg_load()
-    model = cfg_model_for(&cf, &"")
+    model = catalog_model_for(&cf, &"")
     vision = tui_vision_ok(&model)
     tui_loop_go(&sid, turns, model, rw, 0, vision, &"")

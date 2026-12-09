@@ -9,6 +9,7 @@ import "salkit/json.sal"
 import "salkit/strbuf.sal"
 import "src/agent/child.sal"
 import "src/agent/ctx.sal"
+import "src/background.sal"
 import "src/agents.sal"
 import "src/config.sal"
 import "src/events.sal"
@@ -51,6 +52,13 @@ fn tool_task(c: &mut Ctx, d: &JsonDoc, a: Int) -> ToolResult ! io, alloc
     if ag_is_sub(&ag) == 0
         return tr_err(&("Agent '" + kind + "' is a primary agent and cannot be used as a subagent. Available subagents:" + char_to_str(10) + agents_describe(1)))
     call_id = ctx_call(c)
+    background = args.boolean(&"background,run_in_background", 0)
+    bgid = ""
+    task_sid = ctx_session(c) + "-task-" + call_id
+    if background != 0
+        bgid = bg_new_id(&call_id)
+        # El id lleva marca de tiempo: dos tareas de turnos distintos no comparten sesión.
+        task_sid = ctx_session(c) + "-task-" + bgid
     argv_l = sk_sl_new()
     bin = task_binary(c)
     x = sk_sl_push(&mut argv_l, "run")
@@ -59,7 +67,7 @@ fn tool_task(c: &mut Ctx, d: &JsonDoc, a: Int) -> ToolResult ! io, alloc
     x = sk_sl_push(&mut argv_l, "--agent")
     x = sk_sl_push(&mut argv_l, kind)
     x = sk_sl_push(&mut argv_l, "--session")
-    x = sk_sl_push(&mut argv_l, ctx_session(c) + "-task-" + call_id)
+    x = sk_sl_push(&mut argv_l, task_sid)
     x = sk_sl_push(&mut argv_l, "--depth")
     x = sk_sl_push(&mut argv_l, "1")
     x = sk_sl_push(&mut argv_l, "--max-turns")
@@ -67,12 +75,20 @@ fn tool_task(c: &mut Ctx, d: &JsonDoc, a: Int) -> ToolResult ! io, alloc
     if str_len(ag_model(&ag)) == 0
         x = sk_sl_push(&mut argv_l, "--model")
         x = sk_sl_push(&mut argv_l, ctx_model(c))
-    if ctx_interactive(c) != 0
-        x = sk_sl_push(&mut argv_l, "--interactive")
-    elsif ctx_yes(c) != 0
-        x = sk_sl_push(&mut argv_l, "--yes")
+    if background == 0
+        if ctx_interactive(c) != 0
+            x = sk_sl_push(&mut argv_l, "--interactive")
+        elsif ctx_yes(c) != 0
+            x = sk_sl_push(&mut argv_l, "--yes")
     x = sk_sl_push(&mut argv_l, "--")
     x = sk_sl_push(&mut argv_l, prompt)
+
+    if background != 0
+        x = bg_save_meta(&ctx_session(c), &bgid, &kind, &desc, &prompt)
+        r = bg_launch(&ctx_session(c), &bgid, &bin, &argv_l)
+        if r != 0
+            return tr_err(&("Could not start the background subagent (" + bin + ")"))
+        return tr_ok(&("Subagent '" + kind + "' started in the background as " + bgid + ". It runs detached and cannot ask for permission; its report will be delivered when it finishes."), &desc)
 
     h = child_start(&bin, &argv_l)
     if h < 0

@@ -1,0 +1,412 @@
+# Catálogo de modelos: JSON remoto cacheado en disco, aliases y precios.
+#
+#   "catalog": { "url": "https://models.dev/api.json", "ttl_hours": 24 },
+#   "aliases": { "rapido": "soso-coder", "sonnet": "claude-sonnet-4-5" }
+#
+# Se admiten dos formatos:
+#   - plano:         { "mi-modelo": { "name": "...", "aliases": ["x"],
+#                                     "cost": { "input": 1, "output": 2 }, "context": 131072 } }
+#   - models.dev:    { "anthropic": { "models": { "claude-...": { "cost": {...},
+#                                     "limit": { "context": 200000 } } } } }
+#
+# Los precios son dólares por millón de tokens. La descarga usa `curl` y solo ocurre al
+# listar modelos o al refrescar a mano (`supercoder models --refresh`); si falla se usa la
+# copia anterior. La caché vive en $SUPERCODER_HOME/models-cache.json y su primera línea
+# guarda la marca de tiempo y la URL de la que salió.
+
+import "salkit/json.sal"
+import "salkit/fsx.sal"
+import "salkit/strbuf.sal"
+import "salkit/proc.sal"
+import "src/config.sal"
+import "src/session.sal"
+import "src/util.sal"
+
+struct CatalogCache
+    stamp: Int
+    url: String
+    body: String
+
+struct CatalogReply
+    ok: Int
+    body: String
+    error: String
+    stale: Int
+
+struct CatalogModel
+    id: String
+    name: String
+    provider: String
+    input: String
+    output: String
+    context: Int
+    aliases: String
+
+fn catalog_cache_file() -> String ! io, alloc
+    session_home() + "/models-cache.json"
+
+fn catalog_cache_read() -> CatalogCache ! io, alloc
+    path = catalog_cache_file()
+    if fsx_is_file(&path) == 0
+        return CatalogCache(0, "", "")
+    raw = fsx_read_text(&path)
+    nl = sk_index_of(&raw, &char_to_str(10))
+    if nl < 0
+        return CatalogCache(0, "", "")
+    meta = str_slice(&raw, 0, nl)
+    sp = sk_index_of(&meta, &" ")
+    if sp < 0
+        return CatalogCache(0, "", "")
+    stamp = sk_parse_int(&str_slice(&meta, 0, sp))
+    url = str_slice(&meta, sp + 1, str_len(&meta))
+    CatalogCache(stamp, url, str_slice(&raw, nl + 1, str_len(&raw)))
+
+fn catalog_cache_save(url: &String, body: &String) -> Int ! io, alloc
+    if str_len(body) == 0
+        return 1
+    content = int_to_str(now_ms()) + " " + url + char_to_str(10) + body
+    fsx_write(&catalog_cache_file(), &content)
+
+# URL de "catalog" (objeto con "url" o cadena); "" si no está configurado.
+fn catalog_config_url(c: &Cfg) -> String ! alloc
+    d = cfg_doc(c)
+    n = json_get(&d, json_root(&d), &"catalog")
+    if n < 0
+        return ""
+    if json_is_string(&d, n) != 0
+        return json_str(&d, n).dup()
+    if json_is_object(&d, n) == 0
+        return ""
+    json_get_str(&d, n, &"url")
+
+# Vida de la caché en milisegundos ("ttl_hours", 24 por defecto; 0 = siempre refrescar).
+fn catalog_ttl_ms(c: &Cfg) -> Int ! alloc
+    d = cfg_doc(c)
+    n = json_get(&d, json_root(&d), &"catalog")
+    if n < 0
+        return 24 * 3600 * 1000
+    if json_is_object(&d, n) == 0
+        return 24 * 3600 * 1000
+    k = json_get(&d, n, &"ttl_hours")
+    if k < 0
+        return 24 * 3600 * 1000
+    h = json_int(&d, k)
+    if h < 0
+        return 0
+    h * 3600 * 1000
+
+fn catalog_fetch(url: &String, timeout_ms: Int) -> CatalogReply ! io, alloc
+    argv = List.new[String]()
+    x = argv.push("curl".dup())
+    x = argv.push("-fsSL".dup())
+    x = argv.push("--max-time".dup())
+    x = argv.push(int_to_str(timeout_ms / 1000))
+    x = argv.push("-A".dup())
+    x = argv.push("supercoder/0.5".dup())
+    x = argv.push(url.dup())
+    r = proc_run(&"curl", &argv, &cwd_path(), timeout_ms + 1000, 4 * 1024 * 1024)
+    if proc_timed_out(&r) != 0
+        return CatalogReply(0, "", "timeout", 0)
+    if proc_exit(&r) != 0
+        msg = sk_trim(proc_output(&r))
+        if str_len(&msg) > 300
+            msg = str_slice(&msg, 0, 300)
+        if str_len(&msg) == 0
+            msg = "curl salió con " + int_to_str(proc_exit(&r))
+        return CatalogReply(0, "", msg, 0)
+    body = proc_output(&r).dup()
+    d = json_parse(&body)
+    if json_ok(&d) == 0
+        return CatalogReply(0, "", "el catálogo no es JSON válido", 0)
+    CatalogReply(1, body, "", 0)
+
+# Cuerpo del catálogo: caché fresca, descarga, o la copia anterior si la descarga falla.
+fn catalog_load(c: &Cfg, refresh: Int, timeout_ms: Int) -> CatalogReply ! io, alloc
+    url = catalog_config_url(c)
+    if str_len(&url) == 0
+        return CatalogReply(0, "", "sin catálogo configurado", 0)
+    cache = catalog_cache_read()
+    ttl = catalog_ttl_ms(c)
+    same = 0
+    if cache.stamp > 0
+        if str_eq(&cache.url, &url) != 0
+            if str_len(&cache.body) > 0
+                same = 1
+    if same != 0
+        if refresh == 0
+            if ttl > 0
+                if now_ms() - cache.stamp <= ttl
+                    return CatalogReply(1, cache.body, "", 0)
+    rep = catalog_fetch(&url, timeout_ms)
+    if rep.ok != 0
+        if str_len(&rep.body) > 0
+            _w = catalog_cache_save(&url, &rep.body)
+        return rep
+    if same != 0
+        return CatalogReply(1, cache.body, rep.error, 1)
+    rep
+
+fn catalog_num(d: &JsonDoc, n: Int, key: &String) -> String ! alloc
+    if n < 0
+        return ""
+    k = json_get(d, n, &key)
+    if k < 0
+        return ""
+    if json_kind(d, k) == 4
+        return json_str(d, k).dup()
+    if json_kind(d, k) == 3
+        return json_str(d, k).dup()
+    ""
+
+fn catalog_aliases_join(d: &JsonDoc, n: Int) -> String ! alloc
+    arr = json_get(d, n, &"aliases")
+    if arr < 0
+        return ""
+    if json_is_array(d, arr) == 0
+        return ""
+    out = ""
+    i = json_first(d, arr)
+    while i >= 0
+        if json_is_string(d, i) != 0
+            if str_len(&out) > 0
+                out = out + ","
+            out = out + json_str(d, i)
+        i = json_next(d, i)
+    out
+
+fn catalog_model_from(d: &JsonDoc, key: &String, node: Int, provider: &String) -> CatalogModel ! alloc
+    id = json_get_str(d, node, &"id")
+    if str_len(&id) == 0
+        id = key.dup()
+    name = json_get_str(d, node, &"name")
+    if str_len(&name) == 0
+        name = id.dup()
+    input = ""
+    output = ""
+    cost = json_get(d, node, &"cost")
+    if cost >= 0
+        if json_is_object(d, cost) != 0
+            input = catalog_num(d, cost, &"input")
+            output = catalog_num(d, cost, &"output")
+    ctx = 0
+    limit = json_get(d, node, &"limit")
+    if limit >= 0
+        if json_is_object(d, limit) != 0
+            ctx = json_get_int(d, limit, &"context")
+    if ctx == 0
+        ctx = json_get_int(d, node, &"context")
+    if ctx == 0
+        ctx = json_get_int(d, node, &"context_window")
+    CatalogModel(id, name, provider.dup(), input, output, ctx, catalog_aliases_join(d, node))
+
+# Entradas del catálogo, aplanando el formato de models.dev (proveedor → "models").
+fn catalog_scan(body: &String) -> List[CatalogModel] ! alloc
+    out = List.new[CatalogModel]()
+    if str_len(sk_trim(body)) == 0
+        return out
+    d = json_parse(body)
+    if json_ok(&d) == 0
+        return out
+    r = json_root(&d)
+    if json_is_object(&d, r) == 0
+        return out
+    n = json_first(&d, r)
+    while n >= 0
+        key = json_key(&d, n).dup()
+        if json_is_object(&d, n) != 0
+            ms = json_get(&d, n, &"models")
+            nested = 0
+            if ms >= 0
+                if json_is_object(&d, ms) != 0
+                    ch = json_first(&d, ms)
+                    while ch >= 0
+                        mk = json_key(&d, ch).dup()
+                        x = out.push(catalog_model_from(&d, &mk, ch, &key))
+                        ch = json_next(&d, ch)
+                    nested = 1
+            if nested == 0
+                x = out.push(catalog_model_from(&d, &key, n, &""))
+        n = json_next(&d, n)
+    out
+
+fn catalog_model_index(list: &List[CatalogModel], id: &String) -> Int ! alloc
+    i = 0
+    while i < list.len()
+        m = list.get(i)
+        if str_eq(m.id, id) != 0
+            return i
+        i = i + 1
+    0 - 1
+
+# Alias de la configuración ("aliases": { "nombre": "modelo" }).
+fn catalog_cfg_alias(c: &Cfg, name: &String) -> String ! alloc
+    d = cfg_doc(c)
+    a = json_get(&d, json_root(&d), &"aliases")
+    if a < 0
+        return ""
+    if json_is_object(&d, a) == 0
+        return ""
+    v = json_get(&d, a, &name)
+    if v < 0
+        return ""
+    if json_is_string(&d, v) == 0
+        return ""
+    json_str(&d, v).dup()
+
+fn catalog_has_alias(aliases: &String, name: &String) -> Int ! alloc
+    if str_len(aliases) == 0
+        return 0
+    parts = sk_split_char(aliases, 44)
+    i = 0
+    while i < sk_sl_len(&parts)
+        a = sk_sl_get(&parts, i)
+        if str_eq(&sk_trim(&a), name) != 0
+            return 1
+        i = i + 1
+    0
+
+# Alias → id real: primero "aliases" de la configuración y después la caché del catálogo.
+# No descarga nada, para no bloquear el arranque de un turno.
+fn catalog_alias(c: &Cfg, name: &String) -> String ! io, alloc
+    a = catalog_cfg_alias(c, name)
+    if str_len(&a) > 0
+        return a
+    cache = catalog_cache_read()
+    if str_len(&cache.body) == 0
+        return ""
+    all = catalog_scan(&cache.body)
+    i = 0
+    while i < all.len()
+        m = all.get(i)
+        if catalog_has_alias(&m.aliases, name) != 0
+            return m.id.dup()
+        i = i + 1
+    ""
+
+# Modelo efectivo: --model > "model" > por defecto, con los alias resueltos.
+fn catalog_model_for(c: &Cfg, flag: &String) -> String ! io, alloc
+    m = cfg_model_for(c, flag)
+    a = catalog_alias(c, &m)
+    if str_len(&a) > 0
+        return a
+    m
+
+fn catalog_price_text(m: &CatalogModel) -> String ! alloc
+    if str_len(&m.input) == 0
+        if str_len(&m.output) == 0
+            return ""
+    if str_eq(&m.input, "0") != 0
+        if str_eq(&m.output, "0") != 0
+            return " · gratis"
+    text = " · "
+    if str_len(&m.input) > 0
+        text = text + m.input
+    else
+        text = text + "?"
+    text = text + "/"
+    if str_len(&m.output) > 0
+        text = text + m.output
+    else
+        text = text + "?"
+    text + " USD·1M"
+
+fn catalog_context_text(m: &CatalogModel) -> String ! alloc
+    if m.context <= 0
+        return ""
+    if m.context >= 1000
+        return " · ctx " + int_to_str(m.context / 1000) + "k"
+    " · ctx " + int_to_str(m.context)
+
+fn catalog_model_line(m: &CatalogModel, mark: &String, prefix: &String) -> String ! alloc
+    aliases = ""
+    if str_len(&m.aliases) > 0
+        aliases = " · alias: " + m.aliases
+    "· " + mark + prefix + m.id + catalog_context_text(m) + catalog_price_text(m) + aliases
+
+# Texto de /models y de `supercoder models`: configurados, catálogo, alias y aviso de estado.
+fn catalog_models_text(c: &Cfg, current: &String, refresh: Int, timeout_ms: Int) -> String ! io, alloc
+    out = "· modelos:"
+    d = cfg_doc(c)
+    configured = json_get(&d, json_root(&d), &"models")
+    rep = catalog_load(c, refresh, timeout_ms)
+    all = List.new[CatalogModel]()
+    if rep.ok != 0
+        all = catalog_scan(&rep.body)
+    seen = List.new[String]()
+    count = 0
+    if configured >= 0
+        if json_is_object(&d, configured) != 0
+            n = json_first(&d, configured)
+            while n >= 0
+                key = json_key(&d, n).dup()
+                i = catalog_model_index(&all, &key)
+                mark = "  "
+                if str_eq(&key, current) != 0
+                    mark = "* "
+                if i >= 0
+                    out = out + char_to_str(10) + catalog_model_line(all.get(i), &mark, &"")
+                else
+                    out = out + char_to_str(10) + "· " + mark + key
+                x = seen.push(key)
+                count = count + 1
+                n = json_next(&d, n)
+    extra = 0
+    i = 0
+    while i < all.len()
+        m = all.get(i)
+        if sk_sl_contains(&seen, &m.id) == 0
+            mark = "  "
+            if str_eq(&m.id, current) != 0
+                mark = "* "
+            prefix = ""
+            if str_len(&m.provider) > 0
+                prefix = m.provider + "/"
+            if extra < 60
+                out = out + char_to_str(10) + catalog_model_line(m, &mark, &prefix)
+            extra = extra + 1
+        i = i + 1
+    if extra > 60
+        out = out + char_to_str(10) + "· … " + int_to_str(extra - 60) + " modelos más en el catálogo"
+    if count == 0
+        if all.len() == 0
+            out = out + char_to_str(10) + "· no hay modelos configurados; usa /model ID o \"models\" en supercoder.json"
+    # Alias: los de la configuración primero y los que trae el catálogo.
+    al = json_get(&d, json_root(&d), &"aliases")
+    alines = 0
+    if al >= 0
+        if json_is_object(&d, al) != 0
+            k = json_first(&d, al)
+            while k >= 0
+                if json_is_string(&d, k) != 0
+                    if alines == 0
+                        out = out + char_to_str(10) + "· alias:"
+                    out = out + char_to_str(10) + "·   " + json_key(&d, k) + " → " + json_str(&d, k)
+                    alines = alines + 1
+                k = json_next(&d, k)
+    i = 0
+    while i < all.len()
+        m = all.get(i)
+        if str_len(&m.aliases) > 0
+            parts = sk_split_char(&m.aliases, 44)
+            j = 0
+            while j < sk_sl_len(&parts)
+                if alines == 0
+                    out = out + char_to_str(10) + "· alias:"
+                out = out + char_to_str(10) + "·   " + sk_trim(&sk_sl_get(&parts, j)) + " → " + m.id
+                alines = alines + 1
+                j = j + 1
+        i = i + 1
+    url = catalog_config_url(c)
+    if str_len(&url) == 0
+        out = out + char_to_str(10) + "· sin catálogo remoto: añade \"catalog\": { \"url\": \"https://models.dev/api.json\" }"
+    elsif rep.ok == 0
+        out = out + char_to_str(10) + "· catálogo no disponible (" + rep.error + "); configura \"catalog\" o revisa la red"
+    elsif rep.stale != 0
+        out = out + char_to_str(10) + "· catálogo sin actualizar (" + rep.error + "); se muestra la copia anterior"
+    else
+        cache = catalog_cache_read()
+        when = ""
+        if cache.stamp > 0
+            when = " · actualizado " + date_from_secs(cache.stamp / 1000)
+        out = out + char_to_str(10) + "· catálogo: " + int_to_str(all.len()) + " modelos" + when
+    out

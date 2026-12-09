@@ -10,6 +10,8 @@ import "src/agent/loop.sal"
 import "src/agent/messages.sal"
 import "src/agent/prompt.sal"
 import "src/agents.sal"
+import "src/background.sal"
+import "src/catalog.sal"
 import "src/undo.sal"
 import "src/config.sal"
 import "src/events.sal"
@@ -141,7 +143,7 @@ method RunOptions.run(&self) -> Int ! io, alloc
     flag = self.model_flag.dup()
     if str_len(flag) == 0
         flag = ag_model(&ag)
-    model = cfg_model_for(&cfg, &flag)
+    model = catalog_model_for(&cfg, &flag)
     x = ctx_set_model(&mut c, &model)
     x = ctx_set_shell(&mut c, &cfg_shell(&cfg))
     x = ctx_set_vision(&mut c, cfg_vision(&cfg, &model))
@@ -161,7 +163,13 @@ method RunOptions.run(&self) -> Int ! io, alloc
         x = ev_status(&c, &hs.output)
     defs = tools_defs_ctx(&c, self.depth)
     x = ctx_set_tools(&mut c, &defs)
-    user_message = attach_user_message(&mut c, &skill_expand_prompt(&self.prompt), &self.files)
+    # Los subagentes en segundo plano terminan fuera de este turno: su informe entra en el
+    # mensaje del usuario una sola vez, para que el modelo lo conozca sin repetirlo.
+    prompt_in = skill_expand_prompt(&self.prompt)
+    bgn = bg_take_notice(&self.session_id)
+    if str_len(&bgn) > 0
+        prompt_in = bgn + char_to_str(10) + char_to_str(10) + prompt_in
+    user_message = attach_user_message(&mut c, &prompt_in, &self.files)
     x = ctx_msgs_mut(&mut c).push(user_message)
     jr = undo_new_journal(&ctx_session(&c))
     x = ctx_set_journal(&mut c, &jr)
@@ -197,7 +205,7 @@ fn run_tool(name: &String, args: &String, yes: Int, mode_flag: &String, sandbox_
     ag = agent_find(&"build")
     x = ctx_set_allow(&mut c, &ag_allow(&ag))
     x = ctx_set_agent_perm(&mut c, &ag_perm(&ag))
-    model = cfg_model_for(&cfg, &"")
+    model = catalog_model_for(&cfg, &"")
     x = ctx_set_model(&mut c, &model)
     x = ctx_set_shell(&mut c, &cfg_shell(&cfg))
     x = ctx_set_vision(&mut c, cfg_vision(&cfg, &model))

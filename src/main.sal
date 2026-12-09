@@ -6,6 +6,7 @@ import "src/agent/compact.sal"
 import "src/agent/ctx.sal"
 import "src/agent/run.sal"
 import "src/agents.sal"
+import "src/catalog.sal"
 import "src/config.sal"
 import "src/gitflow.sal"
 import "src/init.sal"
@@ -20,7 +21,7 @@ fn version_str() -> String
     "supercoder-sal 0.5.0"
 
 fn usage() -> String ! alloc
-    "uso: supercoder run [--format json] [--session ID] [--continue] [--max-turns N] [--model MODELO] [--agent NOMBRE] [--mode read-only|ask|auto|full] [--sandbox] [--interactive] [--yes] [--osc7501] [--file RUTA]... PROMPT" + char_to_str(10) + "     supercoder session list | export ID [--out RUTA] | import RUTA [--session ID] | delete ID" + char_to_str(10) + "     supercoder agents" + char_to_str(10) + "     supercoder skills" + char_to_str(10) + "     supercoder memory [add TEXTO | search CONSULTA | remove CONSULTA]" + char_to_str(10) + "     supercoder compact [--session ID] [--model MODELO]" + char_to_str(10) + "     supercoder init" + char_to_str(10) + "     supercoder undo|redo [--session ID]" + char_to_str(10) + "     supercoder mcp list | add NOMBRE COMANDO [ARGS...] | add NOMBRE --url URL | remove NOMBRE" + char_to_str(10) + "     supercoder diff" + char_to_str(10) + "     supercoder commit [--model MODELO]" + char_to_str(10) +     "     supercoder tool NOMBRE JSON [--mode MODO] [--sandbox] [--yes]" + char_to_str(10) + "     supercoder --version"
+    "uso: supercoder run [--format json] [--session ID] [--continue] [--max-turns N] [--model MODELO] [--agent NOMBRE] [--mode read-only|ask|auto|full] [--sandbox] [--interactive] [--yes] [--osc7501] [--file RUTA]... PROMPT" + char_to_str(10) + "     supercoder session list | export ID [--out RUTA] | import RUTA [--session ID] | delete ID" + char_to_str(10) + "     supercoder agents" + char_to_str(10) + "     supercoder models [--refresh]" + char_to_str(10) + "     supercoder skills" + char_to_str(10) + "     supercoder memory [add TEXTO | search CONSULTA | remove CONSULTA]" + char_to_str(10) + "     supercoder compact [--session ID] [--model MODELO]" + char_to_str(10) + "     supercoder init" + char_to_str(10) + "     supercoder undo|redo [--session ID]" + char_to_str(10) + "     supercoder mcp list | add NOMBRE COMANDO [ARGS...] | add NOMBRE --url URL | remove NOMBRE" + char_to_str(10) + "     supercoder diff" + char_to_str(10) + "     supercoder commit [--model MODELO]" + char_to_str(10) +     "     supercoder tool NOMBRE JSON [--mode MODO] [--sandbox] [--yes]" + char_to_str(10) + "     supercoder --version"
 
 # 1 si `a` es una opción que lleva valor.
 fn flag_takes_value(a: &String) -> Int
@@ -110,6 +111,15 @@ fn cmd_run() -> Int ! io, alloc
     opts = RunOptions(prompt, out_mode, max_turns, opt_value(n, &"--session", &"--session", &"default"), opt_flag(n, &"--continue"), opt_value(n, &"--model", &"-m", &""), opt_value(n, &"--agent", &"--agent", &"build"), opt_flag(n, &"--interactive"), opt_flag(n, &"--yes"), sk_parse_int(&opt_value(n, &"--depth", &"--depth", &"0")), opt_values(n, &"--file"), opt_flag(n, &"--osc7501"), opt_value(n, &"--mode", &"--mode", &""), opt_flag(n, &"--sandbox"))
     opts.run()
 
+# `supercoder models [--refresh]`: lista los modelos configurados y el catálogo remoto con precios.
+fn cmd_models() -> Int ! io, alloc
+    cf = cfg_load()
+    refresh = opt_flag(argc(), &"--refresh")
+    current = catalog_model_for(&cf, &opt_value(argc(), &"--model", &"-m", &""))
+    text = catalog_models_text(&cf, &current, refresh, 8000)
+    w = Fd.new(1).write_str(&(text + char_to_str(10)))
+    0
+
 fn cmd_skills() -> Int ! io, alloc
     all = skills_scan()
     i = 0
@@ -174,7 +184,7 @@ fn cmd_compact() -> Int ! io, alloc
     c = ctx_new()
     cfg = cfg_load()
     _a = ctx_set_cfg(&mut c, cfg)
-    model = cfg_model_for(ctx_cfg(&c), &opt_value(argc(), &"--model", &"-m", &""))
+    model = catalog_model_for(ctx_cfg(&c), &opt_value(argc(), &"--model", &"-m", &""))
     _b = ctx_set_model(&mut c, &model)
     _c = ctx_set_session(&mut c, &sid)
     _d = ctx_set_msgs(&mut c, msgs)
@@ -360,6 +370,8 @@ fn main() -> Int ! io, alloc
         return 0
     if str_eq(a1, "run") != 0
         return cmd_run()
+    if str_eq(a1, "models") != 0
+        return cmd_models()
     if str_eq(a1, "skills") != 0
         return cmd_skills()
     if str_eq(a1, "memory") != 0

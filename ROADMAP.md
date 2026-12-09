@@ -100,8 +100,8 @@ contra servidor local; PTY de `/review`.
 
 - [ ] **4.1 Sesiones paralelas y worktrees** (L). `run --worktree`, varias sesiones vivas en la TUI.
 - [ ] **4.2 Servidor + SDK** (XL). `supercoder serve`, `attach`, protocolo de eventos actual como base.
-- [ ] **4.3 Subagentes en background** (M) con notificación al terminar.
-- [ ] **4.4 Catálogo de modelos** (M). JSON remoto cacheado, aliases y precios.
+- [x] **4.3 Subagentes en background** (M) con notificación al terminar.
+- [x] **4.4 Catálogo de modelos** (M). JSON remoto cacheado, aliases y precios. → nuevo `src/catalog.sal`, `src/main.sal`, `src/tui.sal`.
 - [ ] **4.5 Consumidor de eventos externo** (M) como sustituto realista de plugins.
 - [ ] **4.6 Temas, keybindings y notificaciones** (S).
 - [x] **4.7 `/btw` y resumen estructurado** (S).
@@ -149,6 +149,13 @@ contra servidor local; PTY de `/review`.
 - Si el hijo calla 2 minutos, la consulta se corta y se informa; las dos esperan con el mismo indicador que un turno normal.
 - El resumen de compactación pide rutas reales con `ruta:línea` en la sección de estado.
 - Pruebas: `tests/test_tui_commands.py` cubre `/btw` (sesión aparte sin el historial) y `/summary` (copia con contexto y sin sesiones temporales al final).
+- 4.3: `task` acepta `background: true`. El hijo se lanza con un pequeño script `sessions/<id>/bg/<tarea>.sh` dentro de `setsid` (si no existe, con `sh` en la misma sesión), escribe sus eventos en `<tarea>.raw`, su stderr en `<tarea>.err` y el código de salida en `<tarea>.code` (su existencia marca el final). La llamada devuelve el id `bg-<ms>-<call>` sin esperar; el subagente corre sin cliente, así que los permisos `ask` se deniegan.
+- La TUI comprueba `bg/` mientras espera al usuario (cada 500 ms) y durante un turno (700 ms): anuncia `· tarea en segundo plano ...` en el historial de pantalla, marca `.seen` y suena la campana.
+- El informe entra en el siguiente turno: `run` antepone a la petición del usuario `Background tasks that finished since the last turn:`, marca `.given` y no lo repite. Funciona igual con `--format json`, donde el cliente no puede recibir eventos después del turno.
+- Pruebas: `tests/test_fase4.py` (la llamada no espera, `.code`/`.raw`/metadatos, inyección única del informe) y `tests/test_tui_background.py` (aviso en pantalla y marca `.seen`).
+- 4.4: `"catalog": { "url": "https://models.dev/api.json", "ttl_hours": 24 }` acepta el formato de [models.dev](https://models.dev) (`proveedor → models → modelo`, con `cost.input/output` y `limit.context`) y uno plano (`modelo → { cost, context, aliases }`); los precios son USD por millón de tokens. `supercoder models [--refresh]` y `/models` listan configurados y catálogo, y `--model` resuelve primero `"aliases"` de la configuración y después los `aliases` del catálogo cacheado (sin descargar en mitad de un turno).
+- La descarga usa `curl` con 8 s de espera (la TUI, 2,5 s) y se guarda en `$SUPERCODER_HOME/models-cache.json`, cuya primera línea lleva marca de tiempo y URL; sin red se muestra la copia anterior con un aviso. El catálogo solo se descarga al listar o al refrescar, nunca al arrancar.
+- Pruebas: `tests/sal/test_catalog.sal` (ambos formatos, precios, contexto y alias) y `tests/test_catalog.py` (descarga única, caché sin servidor, refresco fallido y alias aplicado al modelo enviado).
 
 ## Orden recomendado
 

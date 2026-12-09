@@ -1,0 +1,41 @@
+import "../../src/catalog.sal"
+import "support/assert.sal"
+
+fn main() -> Int ! io, alloc
+    f = 0
+    flat = "{\"m1\":{\"name\":\"Uno\",\"aliases\":[\"uno\",\"first\"],\"cost\":{\"input\":1.5,\"output\":6},\"context\":32768},\"m2\":{\"cost\":{\"input\":0,\"output\":0}}}"
+    a = catalog_scan(&flat)
+    f = f + ck_int(a.len(), 2, 300)
+    m = a.get(0)
+    id = m.id.dup()
+    f = f + ck_str(&id, &"m1", 301)
+    f = f + ck_str(&m.name, &"Uno", 302)
+    f = f + ck_str(&m.input, &"1.5", 303)
+    f = f + ck_str(&m.output, &"6", 304)
+    f = f + ck_int(m.context, 32768, 305)
+    f = f + ck_str(&m.aliases, &"uno,first", 306)
+    f = f + ck_str(&catalog_price_text(m), &" · 1.5/6 USD·1M", 307)
+    f = f + ck_str(&catalog_context_text(m), &" · ctx 32k", 308)
+    m2 = a.get(1)
+    f = f + ck_str(&catalog_price_text(m2), &" · gratis", 309)
+
+    nested = "{\"acme\":{\"models\":{\"acme-coder\":{\"id\":\"acme/coder\",\"name\":\"Coder\",\"cost\":{\"input\":3,\"output\":15},\"limit\":{\"context\":200000}}}}}"
+    b = catalog_scan(&nested)
+    f = f + ck_int(b.len(), 1, 310)
+    n = b.get(0)
+    nid = n.id.dup()
+    f = f + ck_str(&nid, &"acme/coder", 311)
+    f = f + ck_str(&n.provider, &"acme", 312)
+    f = f + ck_int(n.context, 200000, 313)
+    f = f + ck_str(&catalog_context_text(n), &" · ctx 200k", 314)
+
+    f = f + ck_int(catalog_scan(&"no json").len(), 0, 315)
+    f = f + ck_int(catalog_scan(&"[]").len(), 0, 316)
+    f = f + ck_int(catalog_has_alias(&n.aliases, &"x"), 0, 317)
+    f = f + ck_int(catalog_has_alias(&m.aliases, &"first"), 1, 318)
+
+    cf = Cfg("{\"aliases\":{\"rapido\":\"m1\"}}")
+    al = catalog_cfg_alias(&cf, &"rapido")
+    f = f + ck_str(&al, &"m1", 319)
+    f = f + ck_str(&catalog_cfg_alias(&cf, &"otro"), &"", 320)
+    f

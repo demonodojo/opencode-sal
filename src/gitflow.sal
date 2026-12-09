@@ -10,6 +10,7 @@ import "salkit/strbuf.sal"
 import "salkit/proc.sal"
 import "src/agent/ctx.sal"
 import "src/agent/messages.sal"
+import "src/catalog.sal"
 import "src/config.sal"
 import "src/provider/openai.sal"
 import "src/tools/common.sal"
@@ -129,7 +130,7 @@ fn git_commit(model_flag: &String) -> Int ! io, alloc
     c = ctx_new()
     cfg = cfg_load()
     x = ctx_set_cfg(&mut c, cfg)
-    model = cfg_model_for(ctx_cfg(&c), &model_flag)
+    model = catalog_model_for(ctx_cfg(&c), &model_flag)
     x = ctx_set_model(&mut c, &model)
     sh = cfg_shell(ctx_cfg(&c))
     x = ctx_set_shell(&mut c, &sh)

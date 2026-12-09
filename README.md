@@ -35,6 +35,7 @@ soso-pkg instalar supercoder-sal
 - `supercoder undo|redo [--session ID]` — deshace o rehace las escrituras del último turno
 - `supercoder compact [--session ID]` — resume el historial a mano
 - `supercoder init` — crea `AGENTS.md` con los comandos de build y test detectados
+- `supercoder models [--refresh]` — modelos configurados y catálogo remoto, con precios y alias
 - `supercoder agents` — agentes disponibles
 - `supercoder skills` — skills descubiertos (proyecto y usuario)
 - `supercoder mcp list | add NOMBRE COMANDO [ARGS...] | add NOMBRE --url URL | remove NOMBRE` — servidores MCP en la configuración del proyecto
@@ -181,7 +182,7 @@ Con `"sandbox": true` (o `--sandbox`) los comandos de `bash` se ejecutan dentro 
 
 ### Agentes y subagentes
 
-Integrados: `build` (todo), `plan` (solo lectura), `general` y `explore` (subagentes). Propios en `.supercoder/agents/NOMBRE.md`, `.opencode/agents/NOMBRE.md` o `.claude/agents/NOMBRE.md` con frontmatter (`description`, `mode: primary|subagent|all`, `model`, `tools`, `permission`) y el prompt en el cuerpo. La herramienta `task` lanza un subagente como proceso hijo (profundidad 1); sus eventos llegan al cliente anidados como `subagent` y sus permisos se reenvían.
+Integrados: `build` (todo), `plan` (solo lectura), `general` y `explore` (subagentes). Propios en `.supercoder/agents/NOMBRE.md`, `.opencode/agents/NOMBRE.md` o `.claude/agents/NOMBRE.md` con frontmatter (`description`, `mode: primary|subagent|all`, `model`, `tools`, `permission`) y el prompt en el cuerpo. La herramienta `task` lanza un subagente como proceso hijo (profundidad 1); sus eventos llegan al cliente anidados como `subagent` y sus permisos se reenvían. Con `background: true` el subagente queda desacoplado del turno (`setsid`) y la llamada vuelve al instante: corre sin cliente (los permisos `ask` se deniegan), deja su estado en `sessions/<id>/bg/`, la TUI anuncia el final con una campana y el informe entra una sola vez en el siguiente turno (también con `--format json`).
 
 ### Imágenes
 
@@ -233,6 +234,19 @@ supercoder run --format json "lee /tmp/oc-fixture.txt"
 ```
 
 Un modelo sin entrada en `"models"` usa 127.0.0.1:7422. El token Bearer sale de `token`, `token_env`, `token_file` o `$SOSO_LLM_API_KEY`. Sin bloque `"models"` se mantiene el comportamiento anterior (`:7442` en el fichero selecciona 7442).
+
+### Catálogo y alias
+
+`"catalog"` descarga un JSON con modelos, precios y contexto, y lo cachea en `$SUPERCODER_HOME/models-cache.json` (por defecto 24 h):
+
+```json
+{
+  "catalog": { "url": "https://models.dev/api.json", "ttl_hours": 24 },
+  "aliases": { "rapido": "soso-coder", "sonnet": "claude:sonnet" }
+}
+```
+
+Se entiende el formato de [models.dev](https://models.dev) (`proveedor → models → modelo`, con `cost.input`/`cost.output` y `limit.context`) y uno plano (`modelo → { "cost": { "input", "output" }, "context", "aliases" }`). Los precios son dólares por millón de tokens. `supercoder models [--refresh]` y `/models` listan los configurados y los del catálogo con precio, contexto y alias; `--refresh` fuerza la descarga y, si falla, se usa la copia anterior con un aviso. El catálogo solo se descarga al listar, nunca al arrancar, y `--model`/`/model` resuelven los alias (primero los de la configuración y después los del catálogo cacheado).
 
 ### Ollama, LM Studio y soso-llm
 
